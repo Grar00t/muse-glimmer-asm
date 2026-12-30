@@ -115,6 +115,7 @@ def main() -> None:
         ("iq2xs_grid", 512, ".quad"),
         ("iq2s_grid", 1024, ".quad"),
         ("iq3s_grid", 512, ".long"),
+        ("kvalues_iq4nl", 16, ".byte"),
     ]
 
     out_dir = REPO / "build"

@@ -18,7 +18,7 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 | **Attention Geometry** | `32` Q / `2` KV (`16:1` GQA), `hd=128`, `kq_scale = 1/sqrt(128)` (`L77`) | `kq_scale = 1/sqrt(head_dim)` (`L95`) | Sliding: `32Q/16KV` `hd=256`; Full: `32Q/4KV` `hd=512`, `k=v` (`L324`), `scale=1.0` (`L12`) |
 | **QK / V Norms** | Synthesized `attn_q_norm` absorbs `qk_scale_factor`; `attn_k_norm` = ones (`L95-99`); raw `V` | Same `attn_q_norm` metap scale + identity `attn_k_norm` (`L112-115`) | Learned `q_norm` / `k_norm` + **weightless RMSNorm on `V`** (`L333`) |
 | **Attention Output Gate** | `cur = cur * sigmoid(wqkv_gate @ attn_inp)` before `o_proj` (`L45, L122-127`, AFMoE-style) | Same `wqkv_gate` + `ggml_sigmoid` (`L51, L143-148`) + per-head `attn_o_norm` | **None** |
-| **Global Pos Encoding** | **NoPE** on global layers (`rope_pattern = is_swa_impl`, `L14`); RoPE `theta=500k` on local only | **NoPE** on global layers (`L18`) | **Proportional RoPE** (`rope_freqs`, `theta=1e6`, `j<64`, `L103`) on full; `theta=1e4` on sliding |
+| **Global Pos Encoding** | **NoPE** on global layers (`rope_pattern = is_swa_impl`, `L14`); local RoPE `theta=500k` using **`LLAMA_ROPE_TYPE_NORM`** consecutive pairs `(2j, 2j+1)` (`llama-model.cpp:3502`) | **NoPE** on global layers (`L18`), **`LLAMA_ROPE_TYPE_NORM`** (`llama-model.cpp:3504`) | **Proportional RoPE** (`rope_freqs`, `theta=1e6`, `j<64`, `L103`) on full; `theta=1e4` on sliding; **`LLAMA_ROPE_TYPE_NEOX`** half-split pairs `(j, j+hd/2)` |
 | **Post-Norm Epsilon** | Separate `post_norm_eps = 1e-8f` (`L64`) for `attn_post_norm` & `ffn_post_norm` | Separate `hparams.f_post_norm_eps` (`L5`) + `alpha/beta` norm-preserving residual | Uniform `f_norm_rms_eps = 1e-6f` |
 | **FFN** | Dense **SwiGLU** (`LLM_FFN_SILU`, `L151`), `hidden=6656`, `inter=19968` | Latent-space MoE **SwiGLU** (`LLM_FFN_SILU`, `L185`) | Dense **GeGLU** (`LLM_FFN_GELU`, `L390`), `hidden=5376`, `inter=21504` |
 | **LM Head & Logits** | **Untied** `output.weight` (`L27`) × `logit_scale` (`1/sqrt(26)`) + `tanh` softcap `20.0` (`L174-180`) | **Untied** `output.weight` × `logit_scale` + `tanh` softcap (`L213-220`) | **Tied** `tok_embd` (`L62`), no `logit_scale`, `tanh` softcap `30.0`, per-layer `layer_scalar` (`L99`) |
@@ -31,6 +31,20 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 4. **Conversion-Time Synthesized `attn_q_norm` & `+1` Norm Folding**: Pre/post-attention and FFN norms fold `weight + 1` at GGUF conversion time; `attn_q_norm` absorbs `qk_scale_factor` while `attn_k_norm` is materialized as ones.
 5. **IQ2_XS Sign Indirection (`ksigns_iq2xs`)**: In `block_iq2_xs` (74 B), the top 7 bits of each `uint16_t qs` entry (`qs >> 9`) are **not** raw bitmasks — they index the 128-byte parity table `ksigns_iq2xs[0..127]`.
 6. **IQ3_S Grid Width & Scale Formula**: `iq3s_grid` has **512** `uint32_t` entries (4 bytes per entry, two lookups `grid1`/`grid2` per 8 outputs), and its sub-block scale is `d * (1 + 2 * nibble)` — completely different from `IQ2_S`/`IQ2_XS` (`d * (0.5 + nibble) * 0.25`).
+7. **RoPE Pairing Divergence (`NORM` vs `NEOX`)**: `Muse-Glimmer` (`llama-model.cpp:3502`) uses **`LLAMA_ROPE_TYPE_NORM`** (consecutive pairs `(2j, 2j+1)`), whereas `Gemma 4` uses **`LLAMA_ROPE_TYPE_NEOX`** (half-split pairs `(j, j + hd/2)`). Reusing Gemma 4's `rotate_half` silently corrupts every local attention layer.
+
+## Pure-Assembly Layer 0 Verification (`build/mg-layer0`, `39,192 B` Static ELF)
+
+`src/mg_layer0.s` + `src/mg_dequant_lib.s` executes embeddings + all 6 stages of Layer 0 directly from an `mmap`'d GGUF v3 file across 12 GGML quant formats (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_K`, `Q6_K`, `Q2_0`, `IQ2_XS`, `IQ2_S`, `IQ3_S`, `IQ4_NL`, `IQ4_XS`). Observed `tests/verify_layer0_fp64.py` (`T=4`, `H=6656`, `32Q/2KV`, `FF=19968`) vs `float64` reference:
+
+| Stage (`--stage`) | Cosine Similarity | `rmse / rms` | `max_abs` |
+| --- | ---: | ---: | ---: |
+| `embd` (weightless `embd_norm`) | `1.000000000000` | `3.381e-07` | `6.272e-07` |
+| `q` (`QK-norm` + `RoPE NORM`) | `1.000000000000` | `2.465e-07` | `1.282e-06` |
+| `attn_out` (`16:1 GQA` SDPA) | `1.000000000000` | `4.417e-07` | `2.122e-05` |
+| `attn_gated` (`sigmoid(attn_gate)`) | `1.000000000000` | `4.787e-07` | `1.599e-05` |
+| `ffn_inp` (`o_proj` + `post_norm(1e-8)`) | `1.000000000000` | `3.859e-07` | `2.954e-06` |
+| `l_out` (`SwiGLU` + `post_norm(1e-8)`) | `1.000000000000` | `4.326e-07` | `3.614e-06` |
 
 ## Reproducing the Audit & Dissecting Your GGUF
 
