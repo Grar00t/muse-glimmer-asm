@@ -88,6 +88,7 @@ f_def_rope:    .float 500000.0              # default local RoPE theta
 i_hd:          .long 128
 
 opt_tokens:    .asciz "--tokens"
+opt_layer:     .asciz "--layer"
 opt_stage:     .asciz "--stage"
 opt_out:       .asciz "--out"
 opt_q1:        .asciz "-q"
@@ -111,34 +112,36 @@ kv_rope:       .asciz "muse-glimmer.rope.freq_base"
 kv_rope_swa:   .asciz "muse-glimmer.rope.freq_base_swa"
 
 tn_embd:       .asciz "token_embd.weight"
-tn_anorm:      .asciz "blk.0.attn_norm.weight"
-tn_wq:         .asciz "blk.0.attn_q.weight"
-tn_wk:         .asciz "blk.0.attn_k.weight"
-tn_wv:         .asciz "blk.0.attn_v.weight"
-tn_qnorm:      .asciz "blk.0.attn_q_norm.weight"
-tn_knorm:      .asciz "blk.0.attn_k_norm.weight"
-tn_agate:      .asciz "blk.0.attn_gate.weight"
-tn_wo:         .asciz "blk.0.attn_output.weight"
-tn_apnorm:     .asciz "blk.0.attn_post_norm.weight"
-tn_fnorm:      .asciz "blk.0.ffn_norm.weight"
-tn_fgate:      .asciz "blk.0.ffn_gate.weight"
-tn_fup:        .asciz "blk.0.ffn_up.weight"
-tn_fdown:      .asciz "blk.0.ffn_down.weight"
-tn_fpnorm:     .asciz "blk.0.ffn_post_norm.weight"
-tn_wqkv:       .asciz "blk.0.attn_qkv.weight"
+tn_anorm:      .asciz "attn_norm.weight"
+tn_wq:         .asciz "attn_q.weight"
+tn_wk:         .asciz "attn_k.weight"
+tn_wv:         .asciz "attn_v.weight"
+tn_qnorm:      .asciz "attn_q_norm.weight"
+tn_knorm:      .asciz "attn_k_norm.weight"
+tn_agate:      .asciz "attn_gate.weight"
+tn_wo:         .asciz "attn_output.weight"
+tn_apnorm:     .asciz "attn_post_norm.weight"
+tn_fnorm:      .asciz "ffn_norm.weight"
+tn_fgate:      .asciz "ffn_gate.weight"
+tn_fup:        .asciz "ffn_up.weight"
+tn_fdown:      .asciz "ffn_down.weight"
+tn_fpnorm:     .asciz "ffn_post_norm.weight"
+tn_wqkv:       .asciz "attn_qkv.weight"
 
 .balign 8
 tn_table:
     .quad tn_embd, tn_anorm, tn_wq, tn_wk, tn_wv, tn_qnorm, tn_knorm, tn_agate
     .quad tn_wo, tn_apnorm, tn_fnorm, tn_fgate, tn_fup, tn_fdown, tn_fpnorm, tn_wqkv
 
-MSG m_usage,  "usage: mg-layer0 <model.gguf> [--tokens ID,...] [--stage embd|attn_norm|q|k|v|attn_out|attn_gated|ffn_inp|l_out] [--out FILE] [--quiet]\n"
+MSG m_usage,  "usage: mg-layer0 <model.gguf> [--layer 0..51] [--tokens ID,...] [--stage embd|attn_norm|q|k|v|attn_out|attn_gated|ffn_inp|l_out] [--out FILE] [--quiet]\n"
 MSG m_noisa,  "error: CPU missing required ISA (AVX2 + FMA + OS YMM)\n"
 MSG m_io,     "error: cannot open/map GGUF or write output\n"
-MSG m_badgguf,"error: invalid GGUF, missing Layer 0 tensor, or unsupported quant dtype\n"
+MSG m_badgguf,"error: invalid GGUF, missing layer tensor, or unsupported quant dtype\n"
 MSG m_badtok, "error: need 1..16 token ids < n_vocab (via --tokens CSV or uint32 LE stdin)\n"
 MSG m_s_embd, "[mg-layer0] stage 1/6: token_embd + weightless embd_norm (H=6656)\n"
-MSG m_s_qkv,  "[mg-layer0] stage 2/6: attn_norm + Q(4096) K(256) V(256) + QK-norm + RoPE(NORM)\n"
+MSG m_s_qkv,  "[mg-layer0] stage 2/6: attn_norm + Q(4096) K(256) V(256) + QK-norm\n"
+MSG m_s_nope, "[mg-layer0] global layer (NoPE): skipping RoPE per muse-glimmer.cpp:14\n"
+MSG m_s_rope, "[mg-layer0] local layer (SWA=2048): applying LLAMA_ROPE_TYPE_NORM\n"
 MSG m_s_sdpa, "[mg-layer0] stage 3/6: 16:1 GQA causal SDPA (32Q/2KV, hd=128, scale=1/sqrt(128))\n"
 MSG m_s_gate, "[mg-layer0] stage 4/6: sigmoid(attn_gate @ attn_inp) * attn_out -> o_proj + post_norm(1e-8)\n"
 MSG m_s_ffn,  "[mg-layer0] stage 5/6: ffn_norm + SwiGLU(19968) -> ffn_down + post_norm(1e-8)\n"
@@ -180,6 +183,9 @@ ntok:       .skip 8
 p_gguf:     .skip 8
 p_tokens:   .skip 8
 p_out:      .skip 8
+layer_idx:  .skip 8
+blk_pfx:    .skip 16
+blk_pfx_len:.skip 8
 stage_id:   .skip 8
 quiet:      .skip 8
 f_rms_eps:  .skip 4
@@ -233,6 +239,11 @@ _start:
     test    eax, eax
     jnz     .Lset_tok
     mov     rdi, rbx
+    lea     rsi, [rip + opt_layer]
+    call    streq
+    test    eax, eax
+    jnz     .Lset_layer
+    mov     rdi, rbx
     lea     rsi, [rip + opt_stage]
     call    streq
     test    eax, eax
@@ -260,6 +271,19 @@ _start:
     jae     err_usage
     mov     rax, [r13 + r14 * 8]
     mov     [rip + p_tokens], rax
+    inc     r14
+    jmp     .Larg_lp
+.Lset_layer:
+    inc     r14
+    cmp     r14, r12
+    jae     err_usage
+    mov     rdi, [r13 + r14 * 8]
+    call    parse_u32_simple
+    test    edx, edx
+    jz      err_usage
+    cmp     eax, 51
+    ja      err_usage
+    mov     [rip + layer_idx], rax
     inc     r14
     jmp     .Larg_lp
 .Lset_out:
@@ -325,7 +349,8 @@ _start:
     mov     rdi, r12
     syscall
 
-    # Parse GGUF header, KV metadata, and Layer 0 tensor descriptors
+    # Build "blk.<layer_idx>." prefix and parse GGUF header, KV metadata, and layer tensors
+    call    build_blk_prefix
     call    parse_gguf
 
     # Parse tokens (--tokens CSV or uint32 LE stdin)
@@ -461,7 +486,12 @@ _start:
     vmovss  xmm6, dword ptr [rip + f_rms_eps]
     call    rmsnorm_rows
 
-    # RoPE (LLAMA_ROPE_TYPE_NORM: consecutive pairs (2j, 2j+1), theta = f_rope_base)
+    # Local layer (layer_idx % 4 != 3): apply LLAMA_ROPE_TYPE_NORM; Global (== 3): NoPE!
+    mov     rax, [rip + layer_idx]
+    and     eax, 3
+    cmp     eax, 3
+    je      .Lskip_rope_nope
+    LOG     m_s_rope
     call    build_rope_tables
     lea     rdi, [rip + qbuf]
     mov     esi, 32
@@ -469,6 +499,10 @@ _start:
     lea     rdi, [rip + kbuf]
     mov     esi, 2
     call    apply_rope_norm
+    jmp     .Lrope_done
+.Lskip_rope_nope:
+    LOG     m_s_nope
+.Lrope_done:
 
     cmp     qword ptr [rip + stage_id], ST_Q
     jne     .Lchk_st_k
@@ -779,7 +813,7 @@ parse_gguf:
     mov     rax, [r12 + rbx + 4]    # offset
     add     rbx, 12
 
-    # Match name against tn_table[0..T_COUNT-1]
+    # Match name against slot 0 (token_embd.weight) or blk.<N>.<suffix> for slots 1..T_COUNT-1
     xor     ecx, ecx
 .Lt_match:
     cmp     ecx, T_COUNT
@@ -787,13 +821,38 @@ parse_gguf:
     push    rcx
     push    rax
     push    rdx
-    lea     rdi, [rip + tn_table]
-    mov     rdi, [rdi + rcx * 8]
+    test    ecx, ecx
+    jnz     .Lt_match_blk
+    lea     rdi, [rip + tn_embd]
     mov     rsi, r8
     mov     rcx, rbp
     call    streq_len
+    jmp     .Lt_match_res
+.Lt_match_blk:
+    mov     rax, [rip + blk_pfx_len]
+    cmp     rbp, rax
+    jbe     .Lt_match_zero
+    push    rcx
+    lea     rdi, [rip + blk_pfx]
+    mov     rsi, r8
+    mov     rcx, rax
+    call    memeq_len
+    pop     rcx
+    test    eax, eax
+    jz      .Lt_match_zero
+    lea     rdi, [rip + tn_table]
+    mov     rdi, [rdi + rcx * 8]
+    mov     rax, [rip + blk_pfx_len]
+    lea     rsi, [r8 + rax]
+    mov     rcx, rbp
+    sub     rcx, rax
+    call    streq_len
+    jmp     .Lt_match_res
+.Lt_match_zero:
+    xor     eax, eax
+.Lt_match_res:
     pop     rdx
-    pop     rcx                     # wait: restore rax
+    pop     rcx                     # restore offset
     xchg    rcx, rax                # rcx=match, rax=offset
     pop     rdi                     # slot idx
     test    ecx, ecx
@@ -1496,6 +1555,77 @@ streq:
     ret
 .Lse_no:
     xor     eax, eax
+    ret
+
+# memeq_len(rdi=a, rsi=b, rcx=len) -> eax=1 equal / 0 not equal
+memeq_len:
+    xor     edx, edx
+.Lmel_lp:
+    cmp     rdx, rcx
+    jae     .Lmel_yes
+    mov     al, byte ptr [rdi + rdx]
+    cmp     al, byte ptr [rsi + rdx]
+    jne     .Lmel_no
+    inc     rdx
+    jmp     .Lmel_lp
+.Lmel_yes:
+    mov     eax, 1
+    ret
+.Lmel_no:
+    xor     eax, eax
+    ret
+
+# parse_u32_simple(rdi=cstr) -> eax=val, edx=1 ok / 0 bad
+parse_u32_simple:
+    xor     eax, eax
+    xor     ecx, ecx
+.Lpu_lp:
+    movzx   edx, byte ptr [rdi + rcx]
+    test    dl, dl
+    jz      .Lpu_end
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .Lpu_bad
+    imul    rax, rax, 10
+    add     rax, rdx
+    cmp     rax, 1000000
+    ja      .Lpu_bad
+    inc     rcx
+    jmp     .Lpu_lp
+.Lpu_end:
+    test    ecx, ecx
+    jz      .Lpu_bad
+    mov     edx, 1
+    ret
+.Lpu_bad:
+    xor     edx, edx
+    ret
+
+# build_blk_prefix(): writes "blk.<layer_idx>." into blk_pfx and length into blk_pfx_len
+build_blk_prefix:
+    lea     rdi, [rip + blk_pfx]
+    mov     byte ptr [rdi + 0], 'b'
+    mov     byte ptr [rdi + 1], 'l'
+    mov     byte ptr [rdi + 2], 'k'
+    mov     byte ptr [rdi + 3], '.'
+    mov     rax, [rip + layer_idx]
+    cmp     rax, 10
+    jb      .Lbp_1dig
+    xor     edx, edx
+    mov     ecx, 10
+    div     rcx                     # rax=tens, rdx=ones
+    add     al, '0'
+    add     dl, '0'
+    mov     byte ptr [rdi + 4], al
+    mov     byte ptr [rdi + 5], dl
+    mov     byte ptr [rdi + 6], '.'
+    mov     qword ptr [rip + blk_pfx_len], 7
+    ret
+.Lbp_1dig:
+    add     al, '0'
+    mov     byte ptr [rdi + 4], al
+    mov     byte ptr [rdi + 5], '.'
+    mov     qword ptr [rip + blk_pfx_len], 6
     ret
 
 # streq_len(rdi=cstr, rsi=buf, rcx=len) -> eax=1 match / 0 no

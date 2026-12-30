@@ -11,19 +11,23 @@ BINS       := $(Q2_BIN) $(IQ2S_BIN) $(IQ2XS_BIN) $(IQ3S_BIN) $(LAYER0_BIN)
 
 GEN_TABLES := build/mg_kmask_iq2xs.s build/mg_ksigns_iq2xs.s build/mg_iq2xs_grid.s build/mg_iq2s_grid.s build/mg_iq3s_grid.s build/mg_kvalues_iq4nl.s build/mg_iq_tables.s build/mg_iq_tables.json
 
-.PHONY: all verify xray autopsy clean
+.PHONY: all verify xray autopsy atlas clean
 
 all: $(BINS)
 
-build/mg_fp16.o: src/mg_fp16.s
+build/fp16.o: asm/common/fp16.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
-build/mg_q2_0.o: src/mg_q2_0.s
+build/dequant_lib.o: asm/common/dequant_lib.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
-$(Q2_BIN): build/mg_q2_0.o build/mg_fp16.o
+build/q2_0.o: asm/kernels/q2_0.s
+	@mkdir -p build
+	$(AS) --64 $< -o $@
+
+$(Q2_BIN): build/q2_0.o build/fp16.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
 $(GEN_TABLES): tools/gen_iq_tables.py
@@ -48,58 +52,54 @@ build/mg_iq3s_grid.o: build/mg_iq3s_grid.s
 build/mg_iq_tables.o: build/mg_iq_tables.s
 	$(AS) --64 $< -o $@
 
-build/mg_iq2_s.o: src/mg_iq2_s.s
+build/iq2_s.o: asm/kernels/iq2_s.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
-build/mg_iq2_xs.o: src/mg_iq2_xs.s
+build/iq2_xs.o: asm/kernels/iq2_xs.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
-build/mg_iq3_s.o: src/mg_iq3_s.s
+build/iq3_s.o: asm/kernels/iq3_s.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
-build/mg_dequant_lib.o: src/mg_dequant_lib.s
+build/muse_layer_run.o: asm/models/muse_glimmer/layer_run.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
-build/mg_layer0.o: src/mg_layer0.s
-	@mkdir -p build
-	$(AS) --64 $< -o $@
-
-$(IQ2S_BIN): build/mg_iq2_s.o build/mg_fp16.o build/mg_iq2s_grid.o build/mg_kmask_iq2xs.o
+$(IQ2S_BIN): build/iq2_s.o build/fp16.o build/mg_iq2s_grid.o build/mg_kmask_iq2xs.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
-$(IQ2XS_BIN): build/mg_iq2_xs.o build/mg_fp16.o build/mg_iq2xs_grid.o build/mg_ksigns_iq2xs.o build/mg_kmask_iq2xs.o
+$(IQ2XS_BIN): build/iq2_xs.o build/fp16.o build/mg_iq2xs_grid.o build/mg_ksigns_iq2xs.o build/mg_kmask_iq2xs.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
-$(IQ3S_BIN): build/mg_iq3_s.o build/mg_fp16.o build/mg_iq3s_grid.o build/mg_kmask_iq2xs.o
+$(IQ3S_BIN): build/iq3_s.o build/fp16.o build/mg_iq3s_grid.o build/mg_kmask_iq2xs.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
-$(LAYER0_BIN): build/mg_layer0.o build/mg_dequant_lib.o build/mg_fp16.o build/mg_iq_tables.o
+$(LAYER0_BIN): build/muse_layer_run.o build/dequant_lib.o build/fp16.o build/mg_iq_tables.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
 verify: all
 	@rm -rf /tmp/mg_repro_dir && mkdir -p /tmp/mg_repro_dir; \
-	$(AS) --64 src/mg_fp16.s -o /tmp/mg_repro_dir/mg_fp16.o && \
-	$(AS) --64 src/mg_q2_0.s -o /tmp/mg_repro_dir/mg_q2_0.o && \
-	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/mg_q2_0.o /tmp/mg_repro_dir/mg_fp16.o -o /tmp/mg_repro_dir/mg-q2-dequant && \
+	$(AS) --64 asm/common/fp16.s -o /tmp/mg_repro_dir/fp16.o && \
+	$(AS) --64 asm/kernels/q2_0.s -o /tmp/mg_repro_dir/q2_0.o && \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/q2_0.o /tmp/mg_repro_dir/fp16.o -o /tmp/mg_repro_dir/mg-q2-dequant && \
 	$(AS) --64 build/mg_kmask_iq2xs.s -o /tmp/mg_repro_dir/mg_kmask_iq2xs.o && \
 	$(AS) --64 build/mg_ksigns_iq2xs.s -o /tmp/mg_repro_dir/mg_ksigns_iq2xs.o && \
 	$(AS) --64 build/mg_iq2xs_grid.s -o /tmp/mg_repro_dir/mg_iq2xs_grid.o && \
 	$(AS) --64 build/mg_iq2s_grid.s -o /tmp/mg_repro_dir/mg_iq2s_grid.o && \
 	$(AS) --64 build/mg_iq3s_grid.s -o /tmp/mg_repro_dir/mg_iq3s_grid.o && \
 	$(AS) --64 build/mg_iq_tables.s -o /tmp/mg_repro_dir/mg_iq_tables.o && \
-	$(AS) --64 src/mg_iq2_s.s -o /tmp/mg_repro_dir/mg_iq2_s.o && \
-	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/mg_iq2_s.o /tmp/mg_repro_dir/mg_fp16.o /tmp/mg_repro_dir/mg_iq2s_grid.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq2s-dequant && \
-	$(AS) --64 src/mg_iq2_xs.s -o /tmp/mg_repro_dir/mg_iq2_xs.o && \
-	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/mg_iq2_xs.o /tmp/mg_repro_dir/mg_fp16.o /tmp/mg_repro_dir/mg_iq2xs_grid.o /tmp/mg_repro_dir/mg_ksigns_iq2xs.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq2xs-dequant && \
-	$(AS) --64 src/mg_iq3_s.s -o /tmp/mg_repro_dir/mg_iq3_s.o && \
-	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/mg_iq3_s.o /tmp/mg_repro_dir/mg_fp16.o /tmp/mg_repro_dir/mg_iq3s_grid.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq3s-dequant && \
-	$(AS) --64 src/mg_dequant_lib.s -o /tmp/mg_repro_dir/mg_dequant_lib.o && \
-	$(AS) --64 src/mg_layer0.s -o /tmp/mg_repro_dir/mg_layer0.o && \
-	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/mg_layer0.o /tmp/mg_repro_dir/mg_dequant_lib.o /tmp/mg_repro_dir/mg_fp16.o /tmp/mg_repro_dir/mg_iq_tables.o -o /tmp/mg_repro_dir/mg-layer0; \
+	$(AS) --64 asm/kernels/iq2_s.s -o /tmp/mg_repro_dir/iq2_s.o && \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/iq2_s.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq2s_grid.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq2s-dequant && \
+	$(AS) --64 asm/kernels/iq2_xs.s -o /tmp/mg_repro_dir/iq2_xs.o && \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/iq2_xs.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq2xs_grid.o /tmp/mg_repro_dir/mg_ksigns_iq2xs.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq2xs-dequant && \
+	$(AS) --64 asm/kernels/iq3_s.s -o /tmp/mg_repro_dir/iq3_s.o && \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/iq3_s.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq3s_grid.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq3s-dequant && \
+	$(AS) --64 asm/common/dequant_lib.s -o /tmp/mg_repro_dir/dequant_lib.o && \
+	$(AS) --64 asm/models/muse_glimmer/layer_run.s -o /tmp/mg_repro_dir/muse_layer_run.o && \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/muse_layer_run.o /tmp/mg_repro_dir/dequant_lib.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq_tables.o -o /tmp/mg_repro_dir/mg-layer0; \
 	for b in mg-q2-dequant mg-iq2s-dequant mg-iq2xs-dequant mg-iq3s-dequant mg-layer0; do \
 	  s1=$$(sha256sum build/$$b | awk '{print $$1}'); \
 	  s2=$$(sha256sum /tmp/mg_repro_dir/$$b | awk '{print $$1}'); \
@@ -127,11 +127,14 @@ xray: all
 	  ldd "$$b" 2>&1 || true; \
 	  readelf -l "$$b" | sed -n '/Program Headers:/,/^$$/p'; \
 	done
-	@printf "\n=== mg-layer0 AVX2/FMA dot_avx2 + attention_gqa16 disassembly ===\n"
+	@printf "\n=== mg-layer0 AVX2/FMA dot_avx2 disassembly ===\n"
 	@objdump -d -M intel $(LAYER0_BIN) | awk '/<dot_avx2>:/,/^$$/'
 
 autopsy:
 	$(PY) tools/mg_dissect.py --llama-cpp-audit
+
+atlas:
+	@cat docs/ATLAS.md
 
 clean:
 	rm -rf build tests/__pycache__

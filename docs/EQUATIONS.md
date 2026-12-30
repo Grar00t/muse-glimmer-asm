@@ -7,7 +7,7 @@ Verified against `llama.cpp` (`2f90a7aab`, `ggml/src/ggml-common.h`, `ggml/src/g
 - Packing: `byte_index = j / 4`, `bit_offset = (j % 4) * 2` (LSB-first).
 - Codebook: `00 -> -1`, `01 -> 0`, `10 -> +1`, `11 -> +2`.
 - Formula: `y[i * 64 + j] = (q - 1) * float32(d)`.
-- Subnormal rule: preserve IEEE-754 FP16 denormals, signed zero, infinities, and qNaNs (`src/mg_fp16.s`).
+- Subnormal rule: preserve IEEE-754 FP16 denormals, signed zero, infinities, and qNaNs (`asm/common/fp16.s`).
 
 ## IQ2_XS (`GGML_TYPE_IQ2_XS = 17`, `QK_K = 256`, `74` bytes/block -> `1024` B fp32)
 - Layout: `d: fp16 [0..1]`, `qs[32]: uint16 [2..65]`, `scales[8]: uint8 [66..73]`.

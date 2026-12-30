@@ -33,18 +33,20 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 6. **IQ3_S Grid Width & Scale Formula**: `iq3s_grid` has **512** `uint32_t` entries (4 bytes per entry, two lookups `grid1`/`grid2` per 8 outputs), and its sub-block scale is `d * (1 + 2 * nibble)` — completely different from `IQ2_S`/`IQ2_XS` (`d * (0.5 + nibble) * 0.25`).
 7. **RoPE Pairing Divergence (`NORM` vs `NEOX`)**: `Muse-Glimmer` (`llama-model.cpp:3502`) uses **`LLAMA_ROPE_TYPE_NORM`** (consecutive pairs `(2j, 2j+1)`), whereas `Gemma 4` uses **`LLAMA_ROPE_TYPE_NEOX`** (half-split pairs `(j, j + hd/2)`). Reusing Gemma 4's `rotate_half` silently corrupts every local attention layer.
 
-## Pure-Assembly Layer 0 Verification (`build/mg-layer0`, `39,192 B` Static ELF)
+## Pure-Assembly Layer 0 (Local RoPE) & Layer 3 (Global NoPE) Verification (`build/mg-layer0`, `39,632 B` Static ELF)
 
-`src/mg_layer0.s` + `src/mg_dequant_lib.s` executes embeddings + all 6 stages of Layer 0 directly from an `mmap`'d GGUF v3 file across 12 GGML quant formats (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_K`, `Q6_K`, `Q2_0`, `IQ2_XS`, `IQ2_S`, `IQ3_S`, `IQ4_NL`, `IQ4_XS`). Observed `tests/verify_layer0_fp64.py` (`T=4`, `H=6656`, `32Q/2KV`, `FF=19968`) vs `float64` reference:
+`asm/models/muse_glimmer/layer_run.s` + `asm/common/dequant_lib.s` executes embeddings + any layer `0..51` directly from an `mmap`'d GGUF v3 file across 12 GGML quant formats (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_K`, `Q6_K`, `Q2_0`, `IQ2_XS`, `IQ2_S`, `IQ3_S`, `IQ4_NL`, `IQ4_XS`), automatically applying `LLAMA_ROPE_TYPE_NORM` on local layers and **NoPE** on global layers (`layer % 4 == 3`). Observed `tests/verify_layer0_fp64.py` (`T=4`, `H=6656`, `32Q/2KV`, `FF=19968`) vs `float64` reference:
 
-| Stage (`--stage`) | Cosine Similarity | `rmse / rms` | `max_abs` |
+| Layer & Stage | Cosine Similarity | `rmse / rms` | `max_abs` |
 | --- | ---: | ---: | ---: |
-| `embd` (weightless `embd_norm`) | `1.000000000000` | `3.381e-07` | `6.272e-07` |
-| `q` (`QK-norm` + `RoPE NORM`) | `1.000000000000` | `2.465e-07` | `1.282e-06` |
-| `attn_out` (`16:1 GQA` SDPA) | `1.000000000000` | `4.417e-07` | `2.122e-05` |
-| `attn_gated` (`sigmoid(attn_gate)`) | `1.000000000000` | `4.787e-07` | `1.599e-05` |
-| `ffn_inp` (`o_proj` + `post_norm(1e-8)`) | `1.000000000000` | `3.859e-07` | `2.954e-06` |
-| `l_out` (`SwiGLU` + `post_norm(1e-8)`) | `1.000000000000` | `4.326e-07` | `3.614e-06` |
+| `L0 embd` (weightless `embd_norm`) | `1.000000000000` | `3.381e-07` | `6.272e-07` |
+| `L0 q` (`QK-norm` + `RoPE NORM`) | `1.000000000000` | `2.465e-07` | `1.282e-06` |
+| `L0 attn_out` (`16:1 GQA` SDPA) | `1.000000000000` | `4.417e-07` | `2.122e-05` |
+| `L0 attn_gated` (`sigmoid(attn_gate)`) | `1.000000000000` | `4.787e-07` | `1.599e-05` |
+| `L0 ffn_inp` (`o_proj` + `post_norm(1e-8)`) | `1.000000000000` | `3.859e-07` | `2.954e-06` |
+| `L0 l_out` (`SwiGLU` + `post_norm(1e-8)`) | `1.000000000000` | `4.326e-07` | `3.614e-06` |
+| `L3 NoPE q` (`QK-norm`, RoPE skipped) | `1.000000000000` | `2.442e-07` | `1.282e-06` |
+| `L3 NoPE l_out` (full global layer) | `1.000000000000` | `4.375e-07` | `3.106e-06` |
 
 ## Reproducing the Audit & Dissecting Your GGUF
 

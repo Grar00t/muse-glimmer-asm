@@ -333,7 +333,82 @@ def main() -> None:
         )
         assert out_csv == out_stdin, "stdin uint32 tokens != --tokens CSV"
 
-    print("PASS LAYER0_FP64 (12 GGML dtypes, T=4, H=6656, 16:1 GQA, RoPE NORM, attn_gate, SwiGLU):")
+        # Verify Layer 3 (first Global NoPE layer: layer_idx % 4 == 3) skips RoPE cleanly!
+        gguf_l3 = Path(td) / "muse_l3_nope.gguf"
+        buf3 = bytearray()
+        buf3.extend(struct.pack("<4sIQQ", b"GGUF", 3, len(specs), len(kvs)))
+        for k, vt, val in kvs:
+            w_str(buf3, k)
+            buf3.extend(struct.pack("<I", vt))
+            if vt == 8:
+                w_str(buf3, val)
+            elif vt == 4:
+                buf3.extend(struct.pack("<I", val))
+            elif vt == 6:
+                buf3.extend(struct.pack("<f", val))
+        off3 = 0
+        payload3 = bytearray()
+        for name, shape, dt, _ in specs:
+            _, _, raw = raw_map[name]
+            name3 = name.replace("blk.0.", "blk.3.")
+            w_str(buf3, name3)
+            dims = list(reversed(shape))
+            buf3.extend(struct.pack("<I", len(dims)))
+            for d in dims:
+                buf3.extend(struct.pack("<Q", d))
+            buf3.extend(struct.pack("<IQ", dt, off3))
+            payload3.extend(raw)
+            payload3.extend(bytes((-len(payload3)) % 32))
+            off3 = len(payload3)
+        buf3.extend(bytes((-len(buf3)) % 32))
+        buf3.extend(payload3)
+        gguf_l3.write_bytes(buf3)
+
+        # Float64 reference for Global Layer 3 (NoPE: Q/K after QK-norm, NO RoPE!)
+        Q_nope = rmsnorm_f64((attn_inp @ ref_w["blk.0.attn_q.weight"].T).reshape(T, 32, HD),
+                             ref_w["blk.0.attn_q_norm.weight"], RMS_EPS)
+        K_nope = rmsnorm_f64((attn_inp @ ref_w["blk.0.attn_k.weight"].T).reshape(T, 2, HD),
+                             ref_w["blk.0.attn_k_norm.weight"], RMS_EPS)
+        att3 = np.zeros((T, 32, HD), dtype=np.float64)
+        for t in range(T):
+            for h in range(32):
+                kvh = h >> 4
+                sc = (K_nope[:t + 1, kvh, :] @ Q_nope[t, h, :]) * KQ_SCALE
+                sc = sc - np.max(sc)
+                ex = np.exp(sc)
+                att3[t, h, :] = (ex / np.sum(ex)) @ V_t[:t + 1, kvh, :]
+        att3_gated = att3.reshape(T, NQ) * sig
+        o3_post = rmsnorm_f64(att3_gated @ ref_w["blk.0.attn_output.weight"].T, ref_w["blk.0.attn_post_norm.weight"], POST_EPS)
+        ffn3_inp = inpSA + o3_post
+        f3_in = rmsnorm_f64(ffn3_inp, ref_w["blk.0.ffn_norm.weight"], RMS_EPS)
+        fg3 = f3_in @ ref_w["blk.0.ffn_gate.weight"].T
+        fu3 = f3_in @ ref_w["blk.0.ffn_up.weight"].T
+        f3_post = rmsnorm_f64(((fg3 / (1.0 + np.exp(-fg3))) * fu3) @ ref_w["blk.0.ffn_down.weight"].T,
+                              ref_w["blk.0.ffn_post_norm.weight"], POST_EPS)
+        l3_out = ffn3_inp + f3_post
+
+        proc_q3 = subprocess.run(
+            [str(BIN), str(gguf_l3), "--layer", "3", "--tokens", tok_csv, "--stage", "q", "--quiet"],
+            capture_output=True, check=True,
+        )
+        got_q3 = np.frombuffer(proc_q3.stdout, dtype=np.float32).reshape(T, NQ)
+        cos_q3, _, rel_q3, max_q3 = metrics(got_q3, Q_nope.reshape(T, NQ))
+        assert cos_q3 > 0.99999999 and rel_q3 < 5e-6, f"L3 NoPE q mismatch: cos={cos_q3}, rel={rel_q3}"
+
+        proc_l3 = subprocess.run(
+            [str(BIN), str(gguf_l3), "--layer", "3", "--tokens", tok_csv, "--stage", "l_out", "--quiet"],
+            capture_output=True, check=True,
+        )
+        got_l3 = np.frombuffer(proc_l3.stdout, dtype=np.float32).reshape(T, H)
+        cos_l3, _, rel_l3, max_l3 = metrics(got_l3, l3_out)
+        assert cos_l3 > 0.99999999 and rel_l3 < 5e-6, f"L3 NoPE l_out mismatch: cos={cos_l3}, rel={rel_l3}"
+        # Confirm Layer 3 NoPE genuinely diverges from Layer 0 RoPE on tokens 1..3
+        assert np.max(np.abs(got_q3[1:] - Q.reshape(T, NQ)[1:].astype(np.float32))) > 1e-3
+
+        summary.append(f"L3_NoPE_q(cos={cos_q3:.12f},rmse/rms={rel_q3:.3e},max_abs={max_q3:.3e})")
+        summary.append(f"L3_NoPE_l_out(cos={cos_l3:.12f},rmse/rms={rel_l3:.3e},max_abs={max_l3:.3e})")
+
+    print("PASS LAYER0_AND_L3_NOPE_FP64 (12 GGML dtypes, T=4, H=6656, 16:1 GQA, L0 RoPE NORM + L3 NoPE, attn_gate, SwiGLU):")
     for item in summary:
         print(f"  {item}")
 

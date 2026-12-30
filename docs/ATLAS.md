@@ -1,0 +1,66 @@
+# Pure-Assembly LLM Architecture Atlas (`x86-64` Linux, Zero-Libc)
+
+A source-verified encyclopedia of transformer forward passes and GGML quantization bit-layouts implemented directly in x86-64 assembly (`as` + `ld`, raw Linux syscalls, zero `libc`, zero runtime frameworks).
+
+Every entry is verified against `llama.cpp` (`rev 2f90a7aab`) and/or `float64` numerical references (`cos = 1.000000000000`).
+
+---
+
+## 1. Architecture Comparison Matrix
+
+| Property | `Muse-Glimmer-1.5-30B` | `Muse-Spark-816B-A42B` | `Gemma 4 31B` |
+| --- | --- | --- | --- |
+| **Assembly Status** | Layer `0..51` runner (`build/mg-layer0`, L0 RoPE + L3 NoPE fp64 verified) + 12 GGML dtypes | Blueprint verified from `muse-spark.cpp` | Full 60-layer inference + UTF-8 tokenizer/REPL (`gemma4-asm`) |
+| **Lineage / Reference** | Meta Muse Dense (`src/models/muse-glimmer.cpp`) | Meta Muse Latent-MoE (`src/models/muse-spark.cpp`) | Google Gemma 4 Dense (`src/models/gemma4.cpp`) |
+| **Tokenizer** | `l4_202k` (`202,048` BPE, `gpt-4o` regex, `<\|start\|>`, `<\|message\|>`, `<\|eot\|>`) | `l4_202k` (`202,048` BPE) | `262,144` SentencePiece (`<bos>=2`, `<\|turn>=105`, `<\|channel>=100`) |
+| **Embedding Input** | Weightless RMSNorm (`embd_norm`) | Weightless RMSNorm (`embd_norm`) | Scalar multiply `sqrt(5376) = 73.3212` (no RMSNorm) |
+| **Layers & Cadence** | `52` layers (`3:1` Local/Global `[L,L,L,G]*13`), SWA=`2,048` | `62` layers (interleaved SWA/Global) | `60` layers (`5:1` Sliding/Full), SWA=`1,024` |
+| **Hidden / FFN Dim** | `H=6656`, `FF=19968` (**SwiGLU**, SiLU) | Latent MoE (`moe_latent_size`, **SwiGLU**) | `H=5376`, `FF=21504` (**GeGLU**, `gelu_pytorch_tanh`) |
+| **Attention Heads** | `32Q / 2KV` (`16:1` GQA), `hd=128`, `scale=1/sqrt(128)` | GQA, `scale=1/sqrt(hd)` + per-head `attn_o_norm` | Sliding `32Q/16KV hd=256`; Full `32Q/4KV hd=512`, `k=v`, `scale=1.0` |
+| **QK / V Norms** | Synthesized `attn_q_norm` (`qk_scale_factor`), `attn_k_norm=ones`, raw `V` | Synthesized `attn_q_norm`, `attn_k_norm=ones` | Learned `q_norm`/`k_norm` + **weightless RMSNorm on `V`** |
+| **Attention Output Gate** | `att *= sigmoid(attn_gate @ attn_inp)` before `o_proj` | Same `sigmoid(attn_gate @ attn_inp)` | None |
+| **Positional Encoding** | Local: **`LLAMA_ROPE_TYPE_NORM`** `(2j, 2j+1)`, `theta=500k`; Global: **NoPE** | Local: **`LLAMA_ROPE_TYPE_NORM`**; Global: **NoPE** | Sliding: `theta=10k`; Full: **Proportional RoPE** `theta=1e6` (`j<64`), **`NEOX`** `(j, j+hd/2)` |
+| **Post-Norm & Residual** | Separate `post_norm_eps = 1e-8f` | Separate `f_post_norm_eps` + learned `alpha`/`beta` residual | Uniform `f_norm_rms_eps = 1e-6f` + per-layer `layer_scalar` |
+| **LM Head & Logits** | Untied `output.weight` × `logit_scale (1/sqrt(26))` + `tanh` softcap `20.0` | Untied `output.weight` × `logit_scale` + `tanh` softcap | Tied `tok_embd`, no `logit_scale`, `tanh` softcap `30.0` |
+
+---
+
+## 2. GGML Quantization Kernel Catalog (`asm/common/dequant_lib.s` & `asm/kernels/`)
+
+| GGML Type | Raw ID | Elements / Block | Bytes / Block | Nominal bpw | Standalone ELF | `dequant_lib.s` | Lookup Table (`ggml-common.h`) |
+| --- | ---: | ---: | ---: | ---: | --- | :---: | --- |
+| `F32` | `0` | `1` | `4` | `32.000` | — | Yes | — |
+| `F16` | `1` | `1` | `2` | `16.000` | `asm/common/fp16.s` | Yes | IEEE-754 exact (subnormals, `±0`, `±inf`, `qNaN`) |
+| `BF16` | `30` | `1` | `2` | `16.000` | — | Yes | `shl 16` |
+| `Q8_0` | `8` | `32` | `34` | `8.500` | — | Yes | — |
+| `Q6_K` | `14` | `256` | `210` | `6.562` | — | Yes | — |
+| `Q4_K` | `12` | `256` | `144` | `4.500` | — | Yes | `get_scale_min_k4` |
+| `IQ4_NL` | `20` | `32` | `18` | `4.500` | — | Yes | `kvalues_iq4nl[16]` |
+| `IQ4_XS` | `23` | `256` | `136` | `4.250` | — | Yes | `kvalues_iq4nl[16]` |
+| `IQ3_S` | `21` | `256` | `110` | `3.438` | `build/mg-iq3s-dequant` | Yes | `iq3s_grid[512]` (`u32`) + `kmask_iq2xs[8]` |
+| `IQ2_S` | `22` | `256` | `82` | `2.562` | `build/mg-iq2s-dequant` | Yes | `iq2s_grid[1024]` (`u64`) + `kmask_iq2xs[8]` |
+| `IQ2_XS` | `17` | `256` | `74` | `2.312` | `build/mg-iq2xs-dequant` | Yes | `iq2xs_grid[512]` (`u64`) + `ksigns_iq2xs[128]` + `kmask_iq2xs[8]` |
+| `Q2_0` | `42` | `64` | `18` | `2.250` | `build/mg-q2-dequant` | Yes | `{-1, 0, +1, +2}` |
+
+---
+
+## 3. Repository Layout (Extensible Multi-Model Structure)
+
+```text
+asm/
+├── common/                 # Shared zero-libc primitives (fp16.s, dequant_lib.s)
+├── kernels/                # Minimal streaming single-dtype static ELFs (q2_0, iq2_s, iq2_xs, iq3_s)
+└── models/
+    └── muse_glimmer/       # Muse-Glimmer-1.5-30B Layer 0..51 runner (L0 RoPE NORM + L3 NoPE)
+docs/
+├── ATLAS.md                # This architecture & quantization encyclopedia
+├── EQUATIONS.md            # Exact bit-level formulas & block struct offsets
+└── ADDING_A_MODEL.md       # 5-step template to dissect & add any new LLM in assembly
+tools/
+├── gen_iq_tables.py        # Extracts GGML_TABLE_BEGIN lookup tables from llama.cpp/ggml
+└── mg_dissect.py           # Byte-level GGUF dissector + llama.cpp source-code auditor
+tests/
+├── _common.py              # Shared libggml-base.so ctypes oracle + GGUF reader
+├── verify_*.py             # Bit-exact kernel tests + fp64 Layer 0 & Layer 3 NoPE precision gates
+└── test_dissect.py         # GGUF & llama.cpp audit self-test
+```
