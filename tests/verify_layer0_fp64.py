@@ -187,12 +187,12 @@ def main() -> None:
         ("blk.0.attn_k_norm.weight",(HD,),      1,  1.0),      # F16 (identity)
         ("blk.0.attn_gate.weight",  (NQ, H),    8,  0.0005),   # Q8_0
         ("blk.0.attn_output.weight",(H, NQ),    23, 0.0001),   # IQ4_XS
-        ("blk.0.attn_post_norm.weight", (H,),   30, 1.0),      # BF16
+        ("blk.0.post_attention_norm.weight", (H,),   30, 1.0),      # BF16
         ("blk.0.ffn_norm.weight",   (H,),       0,  1.0),      # F32
         ("blk.0.ffn_gate.weight",   (FF, H),    20, 0.0001),   # IQ4_NL
         ("blk.0.ffn_up.weight",     (FF, H),    12, 0.0001),   # Q4_K
         ("blk.0.ffn_down.weight",   (H, FF),    14, 0.00005),  # Q6_K
-        ("blk.0.ffn_post_norm.weight", (H,),    0,  1.0),      # F32
+        ("blk.0.post_ffw_norm.weight", (H,),    0,  1.0),      # F32
     ]
 
     raw_map = {}
@@ -289,7 +289,7 @@ def main() -> None:
 
         # o_proj + attn_post_norm(1e-8) + residual
         o_out = att_gated @ ref_w["blk.0.attn_output.weight"].T
-        o_post = rmsnorm_f64(o_out, ref_w["blk.0.attn_post_norm.weight"], POST_EPS)
+        o_post = rmsnorm_f64(o_out, ref_w["blk.0.post_attention_norm.weight"], POST_EPS)
         ffn_inp = inpSA + o_post
 
         # ffn_norm + SwiGLU + ffn_post_norm(1e-8) + residual
@@ -298,7 +298,7 @@ def main() -> None:
         fu = f_in @ ref_w["blk.0.ffn_up.weight"].T
         f_mid = (fg / (1.0 + np.exp(-fg))) * fu
         f_down = f_mid @ ref_w["blk.0.ffn_down.weight"].T
-        f_post = rmsnorm_f64(f_down, ref_w["blk.0.ffn_post_norm.weight"], POST_EPS)
+        f_post = rmsnorm_f64(f_down, ref_w["blk.0.post_ffw_norm.weight"], POST_EPS)
         l_out = ffn_inp + f_post
 
         # Verify key stages AND final full Layer 0 output against build/mg-layer0
@@ -378,13 +378,13 @@ def main() -> None:
                 ex = np.exp(sc)
                 att3[t, h, :] = (ex / np.sum(ex)) @ V_t[:t + 1, kvh, :]
         att3_gated = att3.reshape(T, NQ) * sig
-        o3_post = rmsnorm_f64(att3_gated @ ref_w["blk.0.attn_output.weight"].T, ref_w["blk.0.attn_post_norm.weight"], POST_EPS)
+        o3_post = rmsnorm_f64(att3_gated @ ref_w["blk.0.attn_output.weight"].T, ref_w["blk.0.post_attention_norm.weight"], POST_EPS)
         ffn3_inp = inpSA + o3_post
         f3_in = rmsnorm_f64(ffn3_inp, ref_w["blk.0.ffn_norm.weight"], RMS_EPS)
         fg3 = f3_in @ ref_w["blk.0.ffn_gate.weight"].T
         fu3 = f3_in @ ref_w["blk.0.ffn_up.weight"].T
         f3_post = rmsnorm_f64(((fg3 / (1.0 + np.exp(-fg3))) * fu3) @ ref_w["blk.0.ffn_down.weight"].T,
-                              ref_w["blk.0.ffn_post_norm.weight"], POST_EPS)
+                              ref_w["blk.0.post_ffw_norm.weight"], POST_EPS)
         l3_out = ffn3_inp + f3_post
 
         proc_q3 = subprocess.run(

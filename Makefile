@@ -120,6 +120,7 @@ verify: all
 	$(PY) tests/verify_iq3_s.py
 	$(PY) tests/verify_layer0_fp64.py
 	$(PY) tests/test_dissect.py
+	$(PY) tests/verify_k_iq_extra.py
 
 xray: all
 	@for b in $(BINS); do \

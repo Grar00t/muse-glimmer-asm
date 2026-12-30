@@ -45,6 +45,18 @@ row_bytes_for_dtype:
     je      .Lrb_iq4_xs
     cmp     esi, 42                 # Q2_0: 18 B / 64
     je      .Lrb_q2_0
+    cmp     esi, 10                 # Q2_K: 84 B / 256
+    je      .Lrb_q2_k
+    cmp     esi, 11                 # Q3_K: 110 B / 256
+    je      .Lrb_q3_k
+    cmp     esi, 18                 # IQ3_XXS: 98 B / 256
+    je      .Lrb_iq3_xxs
+    cmp     esi, 16                 # IQ2_XXS: 66 B / 256
+    je      .Lrb_iq2_xxs
+    cmp     esi, 19                 # IQ1_S: 50 B / 256
+    je      .Lrb_iq1_s
+    cmp     esi, 29                 # IQ1_M: 56 B / 256
+    je      .Lrb_iq1_m
     xor     eax, eax
     ret
 .Lrb_f32:
@@ -89,6 +101,30 @@ row_bytes_for_dtype:
     shr     rax, 6
     imul    rax, rax, 18
     ret
+.Lrb_q2_k:
+    shr     rax, 8
+    imul    rax, rax, 84
+    ret
+.Lrb_q3_k:
+    shr     rax, 8
+    imul    rax, rax, 110
+    ret
+.Lrb_iq3_xxs:
+    shr     rax, 8
+    imul    rax, rax, 98
+    ret
+.Lrb_iq2_xxs:
+    shr     rax, 8
+    imul    rax, rax, 66
+    ret
+.Lrb_iq1_s:
+    shr     rax, 8
+    imul    rax, rax, 50
+    ret
+.Lrb_iq1_m:
+    shr     rax, 8
+    imul    rax, rax, 56
+    ret
 
 # dequant_row(rsi=src, rdi=dst_f32, rcx=nelems, edx=dtype) -> eax=1 ok / 0 unsupported
 .globl dequant_row
@@ -118,6 +154,18 @@ dequant_row:
     je      .Ldq_iq4_xs
     cmp     edx, 42
     je      .Ldq_q2_0
+    cmp     edx, 10
+    je      .Ldq_q2_k
+    cmp     edx, 11
+    je      .Ldq_q3_k
+    cmp     edx, 18
+    je      .Ldq_iq3_xxs
+    cmp     edx, 16
+    je      .Ldq_iq2_xxs
+    cmp     edx, 19
+    je      .Ldq_iq1_s
+    cmp     edx, 29
+    je      .Ldq_iq1_m
     xor     eax, eax
     ret
 
@@ -859,5 +907,637 @@ dequant_row:
     pop     rbx
     mov     eax, 1
     ret
+
+
+# ---- IQ3_XXS (dt=18, 98 B / 256 elems, ggml-quants.c:2690-2718) ----
+.Ldq_iq3_xxs:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    jz      .Liq3xxs_done
+    mov     [rsp], rcx
+    lea     r15, [rip + iq3xxs_grid]
+    lea     rbx, [rip + kmask_iq2xs]
+    lea     rbp, [rip + ksigns_iq2xs]
+    vmovss  xmm7, dword ptr [rip + .Ldq_ext_half]
+    vmovss  xmm9, dword ptr [rip + .Ldq_ext_pos1]
+    vmovss  xmm10, dword ptr [rip + .Ldq_ext_neg1]
+.Liq3xxs_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    xor     r8d, r8d
+    lea     r13, [r12 + 2]
+.Liq3xxs_ib32:
+    mov     r11d, dword ptr [r12 + r8 * 4 + 66]
+    mov     eax, r11d
+    shr     eax, 28
+    vxorps  xmm6, xmm6, xmm6
+    vcvtsi2ss xmm6, xmm6, eax
+    vaddss  xmm6, xmm6, xmm7
+    vmulss  xmm6, xmm0, xmm6
+    vmulss  xmm6, xmm6, xmm7
+    xor     r9d, r9d
+.Liq3xxs_l:
+    mov     eax, r11d
+    and     eax, 127
+    movzx   esi, byte ptr [rbp + rax]
+    movzx   eax, byte ptr [r13 + r9 * 2]
+    lea     r10, [r15 + rax * 4]
+    movzx   eax, byte ptr [r13 + r9 * 2 + 1]
+    lea     rdx, [r15 + rax * 4]
+    xor     ecx, ecx
+.Liq3xxs_j:
+    movzx   eax, byte ptr [r10 + rcx]
+    vxorps  xmm1, xmm1, xmm1
+    vcvtsi2ss xmm1, xmm1, eax
+    vmulss  xmm1, xmm6, xmm1
+    movzx   eax, byte ptr [rbx + rcx]
+    test    esi, eax
+    vmovaps xmm2, xmm9
+    jz      .Liq3xxs_p1
+    vmovaps xmm2, xmm10
+.Liq3xxs_p1:
+    vmulss  xmm1, xmm1, xmm2
+    vmovss  dword ptr [r14 + rcx * 4], xmm1
+
+    movzx   eax, byte ptr [rdx + rcx]
+    vxorps  xmm1, xmm1, xmm1
+    vcvtsi2ss xmm1, xmm1, eax
+    vmulss  xmm1, xmm6, xmm1
+    movzx   eax, byte ptr [rbx + rcx + 4]
+    test    esi, eax
+    vmovaps xmm2, xmm9
+    jz      .Liq3xxs_p2
+    vmovaps xmm2, xmm10
+.Liq3xxs_p2:
+    vmulss  xmm1, xmm1, xmm2
+    vmovss  dword ptr [r14 + rcx * 4 + 16], xmm1
+
+    inc     ecx
+    cmp     ecx, 4
+    jb      .Liq3xxs_j
+
+    add     r14, 32
+    shr     r11d, 7
+    inc     r9d
+    cmp     r9d, 4
+    jb      .Liq3xxs_l
+
+    add     r13, 8
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Liq3xxs_ib32
+
+    add     r12, 98
+    dec     qword ptr [rsp]
+    jnz     .Liq3xxs_blk
+.Liq3xxs_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- Q2_K (dt=10, 84 B / 256 elems, ggml-quants.c:970-1000) ----
+.Ldq_q2_k:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    jz      .Lq2k_done
+    mov     [rsp], rcx
+.Lq2k_blk:
+    movzx   eax, word ptr [r12 + 80]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    movzx   eax, word ptr [r12 + 82]
+    call    fp16_to_fp32_bits
+    vmovd   xmm1, eax
+    lea     r13, [r12 + 16]
+    xor     r8d, r8d
+    xor     r9d, r9d
+.Lq2k_half:
+    xor     r10d, r10d
+.Lq2k_j:
+    movzx   eax, byte ptr [r12 + r8]
+    inc     r8d
+    mov     edx, eax
+    and     edx, 0x0f
+    vxorps  xmm2, xmm2, xmm2
+    vcvtsi2ss xmm2, xmm2, edx
+    vmulss  xmm2, xmm0, xmm2
+    shr     eax, 4
+    vxorps  xmm3, xmm3, xmm3
+    vcvtsi2ss xmm3, xmm3, eax
+    vmulss  xmm3, xmm1, xmm3
+    mov     ecx, r10d
+    xor     r11d, r11d
+.Lq2k_l1:
+    movzx   eax, byte ptr [r13 + r11]
+    shr     eax, cl
+    and     eax, 3
+    vxorps  xmm4, xmm4, xmm4
+    vcvtsi2ss xmm4, xmm4, eax
+    vmulss  xmm4, xmm2, xmm4
+    vsubss  xmm4, xmm4, xmm3
+    vmovss  dword ptr [r14], xmm4
+    add     r14, 4
+    inc     r11d
+    cmp     r11d, 16
+    jb      .Lq2k_l1
+
+    movzx   eax, byte ptr [r12 + r8]
+    inc     r8d
+    mov     edx, eax
+    and     edx, 0x0f
+    vxorps  xmm2, xmm2, xmm2
+    vcvtsi2ss xmm2, xmm2, edx
+    vmulss  xmm2, xmm0, xmm2
+    shr     eax, 4
+    vxorps  xmm3, xmm3, xmm3
+    vcvtsi2ss xmm3, xmm3, eax
+    vmulss  xmm3, xmm1, xmm3
+    mov     ecx, r10d
+    xor     r11d, r11d
+.Lq2k_l2:
+    movzx   eax, byte ptr [r13 + r11 + 16]
+    shr     eax, cl
+    and     eax, 3
+    vxorps  xmm4, xmm4, xmm4
+    vcvtsi2ss xmm4, xmm4, eax
+    vmulss  xmm4, xmm2, xmm4
+    vsubss  xmm4, xmm4, xmm3
+    vmovss  dword ptr [r14], xmm4
+    add     r14, 4
+    inc     r11d
+    cmp     r11d, 16
+    jb      .Lq2k_l2
+
+    add     r10d, 2
+    cmp     r10d, 8
+    jb      .Lq2k_j
+    add     r13, 32
+    inc     r9d
+    cmp     r9d, 2
+    jb      .Lq2k_half
+    add     r12, 84
+    dec     qword ptr [rsp]
+    jnz     .Lq2k_blk
+.Lq2k_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- Q3_K (dt=11, 110 B / 256 elems, ggml-quants.c:1315-1363) ----
+.Ldq_q3_k:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    jz      .Lq3k_done
+    mov     [rsp + 16], rcx
+.Lq3k_blk:
+    mov     eax, dword ptr [r12 + 96]
+    mov     edx, dword ptr [r12 + 100]
+    mov     ecx, dword ptr [r12 + 104]
+    mov     r8d, eax
+    shr     r8d, 4
+    and     r8d, 0x0f0f0f0f
+    mov     r9d, ecx
+    shr     r9d, 4
+    and     r9d, 0x03030303
+    shl     r9d, 4
+    or      r8d, r9d
+    mov     dword ptr [rsp + 8], r8d
+
+    mov     r8d, edx
+    shr     r8d, 4
+    and     r8d, 0x0f0f0f0f
+    mov     r9d, ecx
+    shr     r9d, 6
+    and     r9d, 0x03030303
+    shl     r9d, 4
+    or      r8d, r9d
+    mov     dword ptr [rsp + 12], r8d
+
+    mov     r8d, eax
+    and     r8d, 0x0f0f0f0f
+    mov     r9d, ecx
+    and     r9d, 0x03030303
+    shl     r9d, 4
+    or      r8d, r9d
+    mov     dword ptr [rsp + 0], r8d
+
+    mov     r8d, edx
+    and     r8d, 0x0f0f0f0f
+    mov     r9d, ecx
+    shr     r9d, 2
+    and     r9d, 0x03030303
+    shl     r9d, 4
+    or      r8d, r9d
+    mov     dword ptr [rsp + 4], r8d
+
+    movzx   eax, word ptr [r12 + 108]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    lea     r13, [r12 + 32]
+    mov     ebx, 1
+    xor     r8d, r8d
+    xor     r9d, r9d
+.Lq3k_half:
+    xor     r10d, r10d
+.Lq3k_j:
+    movsx   eax, byte ptr [rsp + r8]
+    inc     r8d
+    sub     eax, 32
+    vxorps  xmm2, xmm2, xmm2
+    vcvtsi2ss xmm2, xmm2, eax
+    vmulss  xmm2, xmm0, xmm2
+    mov     ecx, r10d
+    xor     r11d, r11d
+.Lq3k_l1:
+    movzx   eax, byte ptr [r13 + r11]
+    shr     eax, cl
+    and     eax, 3
+    movzx   edx, byte ptr [r12 + r11]
+    test    edx, ebx
+    jnz     .Lq3k_no4_1
+    sub     eax, 4
+.Lq3k_no4_1:
+    vxorps  xmm3, xmm3, xmm3
+    vcvtsi2ss xmm3, xmm3, eax
+    vmulss  xmm3, xmm2, xmm3
+    vmovss  dword ptr [r14], xmm3
+    add     r14, 4
+    inc     r11d
+    cmp     r11d, 16
+    jb      .Lq3k_l1
+
+    movsx   eax, byte ptr [rsp + r8]
+    inc     r8d
+    sub     eax, 32
+    vxorps  xmm2, xmm2, xmm2
+    vcvtsi2ss xmm2, xmm2, eax
+    vmulss  xmm2, xmm0, xmm2
+    mov     ecx, r10d
+    xor     r11d, r11d
+.Lq3k_l2:
+    movzx   eax, byte ptr [r13 + r11 + 16]
+    shr     eax, cl
+    and     eax, 3
+    movzx   edx, byte ptr [r12 + r11 + 16]
+    test    edx, ebx
+    jnz     .Lq3k_no4_2
+    sub     eax, 4
+.Lq3k_no4_2:
+    vxorps  xmm3, xmm3, xmm3
+    vcvtsi2ss xmm3, xmm3, eax
+    vmulss  xmm3, xmm2, xmm3
+    vmovss  dword ptr [r14], xmm3
+    add     r14, 4
+    inc     r11d
+    cmp     r11d, 16
+    jb      .Lq3k_l2
+
+    add     r10d, 2
+    shl     ebx, 1
+    cmp     r10d, 8
+    jb      .Lq3k_j
+    add     r13, 32
+    inc     r9d
+    cmp     r9d, 2
+    jb      .Lq3k_half
+    add     r12, 110
+    dec     qword ptr [rsp + 16]
+    jnz     .Lq3k_blk
+.Lq3k_done:
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+
+# ---- IQ2_XXS (dt=16, 66 B / 256 elems, ggml-quants.c:2603-2627) ----
+.Ldq_iq2_xxs:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    jz      .Liq2xxs_done
+    mov     [rsp], rcx
+    lea     r15, [rip + iq2xxs_grid]
+    lea     rbx, [rip + kmask_iq2xs]
+    lea     rbp, [rip + ksigns_iq2xs]
+    vmovss  xmm7, dword ptr [rip + .Ldq_ext_half]
+    vmovss  xmm8, dword ptr [rip + .Ldq_ext_quarter]
+    vmovss  xmm9, dword ptr [rip + .Ldq_ext_pos1]
+    vmovss  xmm10, dword ptr [rip + .Ldq_ext_neg1]
+.Liq2xxs_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    xor     r8d, r8d
+.Liq2xxs_ib32:
+    lea     r13, [r12 + r8 * 8 + 2]
+    mov     r11d, dword ptr [r13 + 4]
+    mov     eax, r11d
+    shr     eax, 28
+    vxorps  xmm6, xmm6, xmm6
+    vcvtsi2ss xmm6, xmm6, eax
+    vaddss  xmm6, xmm6, xmm7
+    vmulss  xmm6, xmm0, xmm6
+    vmulss  xmm6, xmm6, xmm8
+    xor     r9d, r9d
+.Liq2xxs_l:
+    movzx   eax, byte ptr [r13 + r9]
+    lea     r10, [r15 + rax * 8]
+    mov     eax, r11d
+    and     eax, 127
+    movzx   esi, byte ptr [rbp + rax]
+    xor     ecx, ecx
+.Liq2xxs_j:
+    movzx   eax, byte ptr [r10 + rcx]
+    vxorps  xmm1, xmm1, xmm1
+    vcvtsi2ss xmm1, xmm1, eax
+    vmulss  xmm1, xmm6, xmm1
+    movzx   edx, byte ptr [rbx + rcx]
+    test    esi, edx
+    vmovaps xmm2, xmm9
+    jz      .Liq2xxs_pos
+    vmovaps xmm2, xmm10
+.Liq2xxs_pos:
+    vmulss  xmm1, xmm1, xmm2
+    vmovss  dword ptr [r14], xmm1
+    add     r14, 4
+    inc     ecx
+    cmp     ecx, 8
+    jb      .Liq2xxs_j
+    shr     r11d, 7
+    inc     r9d
+    cmp     r9d, 4
+    jb      .Liq2xxs_l
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Liq2xxs_ib32
+    add     r12, 66
+    dec     qword ptr [rsp]
+    jnz     .Liq2xxs_blk
+.Liq2xxs_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- IQ1_S (dt=19, 50 B / 256 elems, ggml-quants.c:2765-2788) ----
+.Ldq_iq1_s:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    jz      .Liq1s_done
+    mov     [rsp], rcx
+    lea     r15, [rip + iq1s_grid]
+    vmovss  xmm7, dword ptr [rip + .Ldq_ext_iq1_delta]
+    vmovss  xmm8, dword ptr [rip + .Ldq_ext_iq1_ndelta]
+.Liq1s_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    lea     r13, [r12 + 2]
+    xor     r8d, r8d
+.Liq1s_ib:
+    movzx   r11d, word ptr [r12 + r8 * 2 + 34]
+    mov     eax, r11d
+    shr     eax, 12
+    and     eax, 7
+    lea     eax, [rax * 2 + 1]
+    vxorps  xmm6, xmm6, xmm6
+    vcvtsi2ss xmm6, xmm6, eax
+    vmulss  xmm6, xmm0, xmm6
+    vmovaps xmm5, xmm7
+    test    r11d, 0x8000
+    jz      .Liq1s_dpos
+    vmovaps xmm5, xmm8
+.Liq1s_dpos:
+    xor     r9d, r9d
+.Liq1s_l:
+    mov     eax, r11d
+    and     eax, 7
+    shl     eax, 8
+    movzx   edx, byte ptr [r13 + r9]
+    or      eax, edx
+    lea     r10, [r15 + rax * 8]
+    xor     ecx, ecx
+.Liq1s_j:
+    movsx   eax, byte ptr [r10 + rcx]
+    vxorps  xmm1, xmm1, xmm1
+    vcvtsi2ss xmm1, xmm1, eax
+    vaddss  xmm1, xmm1, xmm5
+    vmulss  xmm1, xmm6, xmm1
+    vmovss  dword ptr [r14], xmm1
+    add     r14, 4
+    inc     ecx
+    cmp     ecx, 8
+    jb      .Liq1s_j
+    shr     r11d, 3
+    inc     r9d
+    cmp     r9d, 4
+    jb      .Liq1s_l
+    add     r13, 4
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Liq1s_ib
+    add     r12, 50
+    dec     qword ptr [rsp]
+    jnz     .Liq1s_blk
+.Liq1s_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- IQ1_M (dt=29, 56 B / 256 elems, ggml-quants.c:2790-2836) ----
+.Ldq_iq1_m:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    jz      .Liq1m_done
+    mov     [rsp], rcx
+    lea     r15, [rip + iq1s_grid]
+    vmovss  xmm7, dword ptr [rip + .Ldq_ext_iq1_delta]
+    vmovss  xmm8, dword ptr [rip + .Ldq_ext_iq1_ndelta]
+.Liq1m_blk:
+    movzx   eax, word ptr [r12 + 48]
+    shr     eax, 12
+    movzx   edx, word ptr [r12 + 50]
+    shr     edx, 8
+    and     edx, 0x00f0
+    or      eax, edx
+    movzx   edx, word ptr [r12 + 52]
+    shr     edx, 4
+    and     edx, 0x0f00
+    or      eax, edx
+    movzx   edx, word ptr [r12 + 54]
+    and     edx, 0xf000
+    or      eax, edx
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    mov     r13, r12
+    lea     rbp, [r12 + 32]
+    xor     r8d, r8d
+.Liq1m_ib:
+    mov     edx, r8d
+    shr     edx, 1
+    movzx   r11d, word ptr [r12 + rdx * 2 + 48]
+    test    r8d, 1
+    jz      .Liq1m_even
+    shr     r11d, 6
+.Liq1m_even:
+    mov     eax, r11d
+    and     eax, 7
+    lea     eax, [rax * 2 + 1]
+    vxorps  xmm4, xmm4, xmm4
+    vcvtsi2ss xmm4, xmm4, eax
+    vmulss  xmm4, xmm0, xmm4
+
+    mov     eax, r11d
+    shr     eax, 3
+    and     eax, 7
+    lea     eax, [rax * 2 + 1]
+    vxorps  xmm5, xmm5, xmm5
+    vcvtsi2ss xmm5, xmm5, eax
+    vmulss  xmm5, xmm0, xmm5
+
+    xor     r9d, r9d
+.Liq1m_l:
+    mov     edx, r9d
+    shr     edx, 1
+    movzx   eax, byte ptr [rbp + rdx]
+    test    r9d, 1
+    jz      .Liq1m_lo
+    shr     eax, 4
+.Liq1m_lo:
+    mov     esi, eax
+    and     eax, 7
+    shl     eax, 8
+    movzx   edx, byte ptr [r13 + r9]
+    or      eax, edx
+    lea     r10, [r15 + rax * 8]
+    vmovaps xmm3, xmm7
+    test    esi, 8
+    jz      .Liq1m_dpos
+    vmovaps xmm3, xmm8
+.Liq1m_dpos:
+    vmovaps xmm6, xmm4
+    cmp     r9d, 2
+    jb      .Liq1m_dlok
+    vmovaps xmm6, xmm5
+.Liq1m_dlok:
+    xor     ecx, ecx
+.Liq1m_j:
+    movsx   eax, byte ptr [r10 + rcx]
+    vxorps  xmm1, xmm1, xmm1
+    vcvtsi2ss xmm1, xmm1, eax
+    vaddss  xmm1, xmm1, xmm3
+    vmulss  xmm1, xmm6, xmm1
+    vmovss  dword ptr [r14], xmm1
+    add     r14, 4
+    inc     ecx
+    cmp     ecx, 8
+    jb      .Liq1m_j
+    inc     r9d
+    cmp     r9d, 4
+    jb      .Liq1m_l
+    add     r13, 4
+    add     rbp, 2
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Liq1m_ib
+    add     r12, 56
+    dec     qword ptr [rsp]
+    jnz     .Liq1m_blk
+.Liq1m_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+.section .rodata
+.align 16
+.Ldq_ext_half: .long 0x3f000000
+.Ldq_ext_pos1: .long 0x3f800000
+.Ldq_ext_neg1: .long 0xbf800000
+.Ldq_ext_quarter:    .long 0x3e800000
+.Ldq_ext_iq1_delta:  .long 0x3e000000
+.Ldq_ext_iq1_ndelta: .long 0xbe000000
 
 .section .note.GNU-stack,"",@progbits

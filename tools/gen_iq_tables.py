@@ -115,6 +115,9 @@ def main() -> None:
         ("iq2xs_grid", 512, ".quad"),
         ("iq2s_grid", 1024, ".quad"),
         ("iq3s_grid", 512, ".long"),
+        ("iq3xxs_grid", 256, ".long"),
+        ("iq2xxs_grid", 256, ".quad"),
+        ("iq1s_grid", 2048, ".quad"),
         ("kvalues_iq4nl", 16, ".byte"),
     ]
 
