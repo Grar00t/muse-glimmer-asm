@@ -10,7 +10,7 @@ Every entry is verified against `llama.cpp` (`rev 2f90a7aab`) and/or `float64` n
 
 | Property | `Muse-Glimmer-1.5-30B` | `Muse-Spark-816B-A42B` | `Gemma 4 31B` |
 | --- | --- | --- | --- |
-| **Assembly Status** | Layer `0..51` runner (`build/mg-layer0`, L0 RoPE + L3 NoPE fp64 verified) + 12 GGML dtypes | Blueprint verified from `muse-spark.cpp` | Full 60-layer inference + UTF-8 tokenizer/REPL (`gemma4-asm`) |
+| **Assembly Status** | **Full 52-layer runner (`build/mg-run`, `66,856 B`, live `cos=0.999932` & `Top-5 5/5` vs `llama.cpp`)** + Layer `0..51` dissector (`build/mg-layer0`) + **18 GGML dtypes** | Blueprint verified from `muse-spark.cpp` | Full 60-layer inference + UTF-8 tokenizer/REPL (`gemma4-asm`) |
 | **Lineage / Reference** | Meta Muse Dense (`src/models/muse-glimmer.cpp`) | Meta Muse Latent-MoE (`src/models/muse-spark.cpp`) | Google Gemma 4 Dense (`src/models/gemma4.cpp`) |
 | **Tokenizer** | `l4_202k` (`202,048` BPE, `gpt-4o` regex, `<\|start\|>`, `<\|message\|>`, `<\|eot\|>`) | `l4_202k` (`202,048` BPE) | `262,144` SentencePiece (`<bos>=2`, `<\|turn>=105`, `<\|channel>=100`) |
 | **Embedding Input** | Weightless RMSNorm (`embd_norm`) | Weightless RMSNorm (`embd_norm`) | Scalar multiply `sqrt(5376) = 73.3212` (no RMSNorm) |
@@ -41,6 +41,12 @@ Every entry is verified against `llama.cpp` (`rev 2f90a7aab`) and/or `float64` n
 | `IQ2_S` | `22` | `256` | `82` | `2.562` | `build/mg-iq2s-dequant` | Yes | `iq2s_grid[1024]` (`u64`) + `kmask_iq2xs[8]` |
 | `IQ2_XS` | `17` | `256` | `74` | `2.312` | `build/mg-iq2xs-dequant` | Yes | `iq2xs_grid[512]` (`u64`) + `ksigns_iq2xs[128]` + `kmask_iq2xs[8]` |
 | `Q2_0` | `42` | `64` | `18` | `2.250` | `build/mg-q2-dequant` | Yes | `{-1, 0, +1, +2}` |
+| `Q2_K` | `10` | `256` | `84` | `2.625` | — | Yes | 4-bit scales/mins |
+| `Q3_K` | `11` | `256` | `110` | `3.438` | — | Yes | 6-bit scales + `hmask` |
+| `IQ3_XXS` | `18` | `256` | `98` | `3.062` | — | Yes | `iq3xxs_grid[256]` (`u32`) + `ksigns_iq2xs[128]` |
+| `IQ2_XXS` | `16` | `256` | `66` | `2.062` | — | Yes | `iq2xxs_grid[256]` (`u64`) + `ksigns_iq2xs[128]` |
+| `IQ1_S` | `19` | `256` | `50` | `1.562` | — | Yes | `iq1s_grid[2048]` (`u64`) + `IQ1S_DELTA` |
+| `IQ1_M` | `29` | `256` | `56` | `1.750` | — | Yes | `iq1s_grid[2048]` (`u64`) + 3-bit sub-block scales |
 
 ---
 

@@ -7,7 +7,8 @@ IQ2S_BIN   := build/mg-iq2s-dequant
 IQ2XS_BIN  := build/mg-iq2xs-dequant
 IQ3S_BIN   := build/mg-iq3s-dequant
 LAYER0_BIN := build/mg-layer0
-BINS       := $(Q2_BIN) $(IQ2S_BIN) $(IQ2XS_BIN) $(IQ3S_BIN) $(LAYER0_BIN)
+RUN_BIN    := build/mg-run
+BINS       := $(Q2_BIN) $(IQ2S_BIN) $(IQ2XS_BIN) $(IQ3S_BIN) $(LAYER0_BIN) $(RUN_BIN)
 
 GEN_TABLES := build/mg_kmask_iq2xs.s build/mg_ksigns_iq2xs.s build/mg_iq2xs_grid.s build/mg_iq2s_grid.s build/mg_iq3s_grid.s build/mg_kvalues_iq4nl.s build/mg_iq_tables.s build/mg_iq_tables.json
 
@@ -68,6 +69,10 @@ build/muse_layer_run.o: asm/models/muse_glimmer/layer_run.s
 	@mkdir -p build
 	$(AS) --64 $< -o $@
 
+build/muse_run.o: asm/models/muse_glimmer/run.s
+	@mkdir -p build
+	$(AS) --64 $< -o $@
+
 $(IQ2S_BIN): build/iq2_s.o build/fp16.o build/mg_iq2s_grid.o build/mg_kmask_iq2xs.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
@@ -78,6 +83,9 @@ $(IQ3S_BIN): build/iq3_s.o build/fp16.o build/mg_iq3s_grid.o build/mg_kmask_iq2x
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
 $(LAYER0_BIN): build/muse_layer_run.o build/dequant_lib.o build/fp16.o build/mg_iq_tables.o
+	$(LD) --build-id=none -z noexecstack $^ -o $@
+
+$(RUN_BIN): build/muse_run.o build/dequant_lib.o build/fp16.o build/mg_iq_tables.o
 	$(LD) --build-id=none -z noexecstack $^ -o $@
 
 verify: all
@@ -99,8 +107,10 @@ verify: all
 	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/iq3_s.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq3s_grid.o /tmp/mg_repro_dir/mg_kmask_iq2xs.o -o /tmp/mg_repro_dir/mg-iq3s-dequant && \
 	$(AS) --64 asm/common/dequant_lib.s -o /tmp/mg_repro_dir/dequant_lib.o && \
 	$(AS) --64 asm/models/muse_glimmer/layer_run.s -o /tmp/mg_repro_dir/muse_layer_run.o && \
-	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/muse_layer_run.o /tmp/mg_repro_dir/dequant_lib.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq_tables.o -o /tmp/mg_repro_dir/mg-layer0; \
-	for b in mg-q2-dequant mg-iq2s-dequant mg-iq2xs-dequant mg-iq3s-dequant mg-layer0; do \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/muse_layer_run.o /tmp/mg_repro_dir/dequant_lib.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq_tables.o -o /tmp/mg_repro_dir/mg-layer0 && \
+	$(AS) --64 asm/models/muse_glimmer/run.s -o /tmp/mg_repro_dir/muse_run.o && \
+	$(LD) --build-id=none -z noexecstack /tmp/mg_repro_dir/muse_run.o /tmp/mg_repro_dir/dequant_lib.o /tmp/mg_repro_dir/fp16.o /tmp/mg_repro_dir/mg_iq_tables.o -o /tmp/mg_repro_dir/mg-run; \
+	for b in mg-q2-dequant mg-iq2s-dequant mg-iq2xs-dequant mg-iq3s-dequant mg-layer0 mg-run; do \
 	  s1=$$(sha256sum build/$$b | awk '{print $$1}'); \
 	  s2=$$(sha256sum /tmp/mg_repro_dir/$$b | awk '{print $$1}'); \
 	  if readelf -d build/$$b 2>/dev/null | grep -q "(NEEDED)"; then \
@@ -119,6 +129,7 @@ verify: all
 	$(PY) tests/verify_iq2_xs.py
 	$(PY) tests/verify_iq3_s.py
 	$(PY) tests/verify_layer0_fp64.py
+	$(PY) tests/verify_run_fp64.py
 	$(PY) tests/test_dissect.py
 	$(PY) tests/verify_k_iq_extra.py
 
