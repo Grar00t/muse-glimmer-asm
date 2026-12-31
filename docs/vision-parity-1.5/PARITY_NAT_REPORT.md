@@ -1,0 +1,1 @@
+NAT_IMG=/usr/share/backgrounds/Resolute_Raccoon_Wallpaper_Dimmed_3840x2160.png
