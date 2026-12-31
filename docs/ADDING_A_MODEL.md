@@ -10,11 +10,11 @@ Keep every model addition minimal, reproducible, and verified against `float64` 
    - Add an audit entry in `tools/mg_dissect.py` and a column in `docs/ATLAS.md`.
 
 2. **Reuse Shared Assembly Primitives**
-   - Link `asm/common/fp16.s` and `asm/common/dequant_lib.s` (12 GGML dtypes already verified against `libggml-base.so`).
+   - Link `asm/common/fp16.s` and `asm/common/dequant_lib.s` (18 GGML dtypes verified against `libggml-base.so`).
    - Only add new GGML quant types to `asm/common/dequant_lib.s` after adding a bit-exact `libggml-base.so` test under `tests/`.
 
 3. **Implement Layer 0 (and First Architectural-Variant Layer) Under `asm/models/<arch>/`**
-   - Follow `asm/models/muse_glimmer/layer_run.s`: raw Linux syscalls (`open`, `fstat`, `mmap`), startup CPUID guard (`rc=72`), dynamic `--layer N`, and `--stage <name>` dumps for surgical stage-by-stage debugging.
+   - Follow `asm/models/muse_glimmer/layer_run.s`: raw Linux syscalls (`open`, `fstat`, `mmap`), startup CPUID guard (`rc=72`), dynamic `--layer N`, and `--stage <name>` dumps for stage-by-stage debugging.
 
 4. **Add an Independent `float64` Verification Gate (`tests/verify_<arch>_fp64.py`)**
    - Build a synthetic real-dimension GGUF exercising multiple quantized dtypes.

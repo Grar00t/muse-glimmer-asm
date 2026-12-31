@@ -1,6 +1,6 @@
-# Pure-Assembly LLM Architecture Atlas (`x86-64` Linux, Zero-Libc)
+# Pure-Assembly LLM Architecture Reference (`x86-64` Linux, Zero-Libc)
 
-A source-verified encyclopedia of transformer forward passes and GGML quantization bit-layouts implemented directly in x86-64 assembly (`as` + `ld`, raw Linux syscalls, zero `libc`, zero runtime frameworks).
+Source-verified transformer forward-pass specifications and GGML quantization bit-layouts implemented in x86-64 assembly (`as` + `ld`, raw Linux syscalls, zero `libc`).
 
 Every entry is verified against `llama.cpp` (`rev 2f90a7aab`) and/or `float64` numerical references (`cos = 1.000000000000`).
 
@@ -10,7 +10,7 @@ Every entry is verified against `llama.cpp` (`rev 2f90a7aab`) and/or `float64` n
 
 | Property | `Muse-Glimmer-1.5-30B` | `Muse-Spark-816B-A42B` | `Gemma 4 31B` |
 | --- | --- | --- | --- |
-| **Assembly Status** | **Full 52-layer runner (`build/mg-run`, `66,856 B`, live `cos=0.999932` & `Top-5 5/5` vs `llama.cpp`)** + Layer `0..51` dissector (`build/mg-layer0`) + **18 GGML dtypes** | Blueprint verified from `muse-spark.cpp` | Full 60-layer inference + UTF-8 tokenizer/REPL (`gemma4-asm`) |
+| **Assembly Status** | 52-layer runner (`build/mg-run`, `66,856 B`, live `cos=0.999932`, `Top-5 5/5` vs `llama.cpp`; scalar dequant-bound `0.07 tok/s` vs `1.82 tok/s` CPU / `23.47 tok/s` RTX 3060) + Layer `0..51` dissector (`build/mg-layer0`); **18** engine dtypes (**15** in audited GGUF) | Verified from `muse-spark.cpp` | 60-layer inference + UTF-8 tokenizer/REPL (`gemma4-asm`) |
 | **Lineage / Reference** | Meta Muse Dense (`src/models/muse-glimmer.cpp`) | Meta Muse Latent-MoE (`src/models/muse-spark.cpp`) | Google Gemma 4 Dense (`src/models/gemma4.cpp`) |
 | **Tokenizer** | `l4_202k` (`202,048` BPE, `gpt-4o` regex, `<\|start\|>`, `<\|message\|>`, `<\|eot\|>`) | `l4_202k` (`202,048` BPE) | `262,144` SentencePiece (`<bos>=2`, `<\|turn>=105`, `<\|channel>=100`) |
 | **Embedding Input** | Weightless RMSNorm (`embd_norm`) | Weightless RMSNorm (`embd_norm`) | Scalar multiply `sqrt(5376) = 73.3212` (no RMSNorm) |
@@ -26,6 +26,9 @@ Every entry is verified against `llama.cpp` (`rev 2f90a7aab`) and/or `float64` n
 ---
 
 ## 2. GGML Quantization Kernel Catalog (`asm/common/dequant_lib.s` & `asm/kernels/`)
+
+- **Engine capability:** `18` GGML dtypes implemented in `asm/common/dequant_lib.s`.
+- **Audited GGUF census (`Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf`, `731` tensors):** `15` dtypes (`F16`, `Q6_K`, `IQ4_NL` are implemented in the engine but do not appear in this GGUF).
 
 | GGML Type | Raw ID | Elements / Block | Bytes / Block | Nominal bpw | Standalone ELF | `dequant_lib.s` | Lookup Table (`ggml-common.h`) |
 | --- | ---: | ---: | ---: | ---: | --- | :---: | --- |
@@ -57,11 +60,11 @@ asm/
 ├── common/                 # Shared zero-libc primitives (fp16.s, dequant_lib.s)
 ├── kernels/                # Minimal streaming single-dtype static ELFs (q2_0, iq2_s, iq2_xs, iq3_s)
 └── models/
-    └── muse_glimmer/       # Muse-Glimmer-1.5-30B Layer 0..51 runner (L0 RoPE NORM + L3 NoPE)
+    └── muse_glimmer/       # layer_run.s (Layer 0..51 dissector) and run.s (52-layer runner)
 docs/
-├── ATLAS.md                # This architecture & quantization encyclopedia
-├── EQUATIONS.md            # Exact bit-level formulas & block struct offsets
-└── ADDING_A_MODEL.md       # 5-step template to dissect & add any new LLM in assembly
+├── ATLAS.md                # Architecture & quantization reference
+├── EQUATIONS.md            # Bit-level formulas & block struct offsets
+└── ADDING_A_MODEL.md       # 5-step checklist to add an architecture in assembly
 tools/
 ├── gen_iq_tables.py        # Extracts GGML_TABLE_BEGIN lookup tables from llama.cpp/ggml
 └── mg_dissect.py           # Byte-level GGUF dissector + llama.cpp source-code auditor

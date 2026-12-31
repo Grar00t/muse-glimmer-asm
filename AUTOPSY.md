@@ -23,7 +23,7 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 | **FFN** | Dense **SwiGLU** (`LLM_FFN_SILU`, `L151`), `hidden=6656`, `inter=19968` | Latent-space MoE **SwiGLU** (`LLM_FFN_SILU`, `L185`) | Dense **GeGLU** (`LLM_FFN_GELU`, `L390`), `hidden=5376`, `inter=21504` |
 | **LM Head & Logits** | **Untied** `output.weight` (`L27`) × `logit_scale` (`1/sqrt(26)`) + `tanh` softcap `20.0` (`L174-180`) | **Untied** `output.weight` × `logit_scale` + `tanh` softcap (`L213-220`) | **Tied** `tok_embd` (`L62`), no `logit_scale`, `tanh` softcap `30.0`, per-layer `layer_scalar` (`L99`) |
 
-## Six Traps Hidden in `Muse-Glimmer-1.5` Weights & Quantized Blocks
+## Seven Implementation Details Verified in Weights & Quantized Blocks
 
 1. **Embedding Norm vs Scaling**: Unlike Gemma 4 (`* sqrt(H)`), Muse-Glimmer applies a **weightless RMSNorm** directly to `token_embd` before Layer 0 (`muse-glimmer.cpp:70`). Omitting it breaks every layer's activation scale.
 2. **Attention Output Gate Uses Pre-Attention Normed Input**: `wqkv_gate` (`blk.i.attn_gate.weight`) projects the **pre-attention normed hidden state `attn_inp`**, applies `sigmoid`, and multiplies SDPA output **before** `wo` (`o_proj`), **not** after `o_proj`.
@@ -35,14 +35,15 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 
 ## Pure-Assembly 52-Layer Verification & Live `llama.cpp` Parity (`build/mg-run`, `66,856 B`)
 
-`asm/models/muse_glimmer/run.s` + `asm/common/dequant_lib.s` runs all **52 layers** (`39` local `SWA=2048 + RoPE NORM`, `13` global `NoPE`), `output_norm`, untied `output.weight` (`202,048 × 6,656`), `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` across **18 GGML quantization formats**:
+`asm/models/muse_glimmer/run.s` + `asm/common/dequant_lib.s` runs all **52 layers** (`39` local `SWA=2048 + RoPE NORM`, `13` global `NoPE`), `output_norm`, untied `output.weight` (`202,048 × 6,656`), `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` (engine capability: **18 GGML dtypes**; audited `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` tensor census: **15 dtypes** across `731` tensors):
 
 1. **Synthetic 4-Layer (`L0..L2` Local + `L3` Global NoPE) fp64 Gate (`tests/verify_run_fp64.py`):**
    - 1-token prefill: `cos=1.000000000000`, `rmse/rms=2.853e-08`, `max_abs=1.102e-06`
    - 3-step KV-cached autoregressive decode (`cur_pos = 0 -> 2 -> 3 -> 4`): `cos=1.000000000000`, `rmse/rms=3.586e-08`, `--threads 1 == --threads 4` **bit-exact**
 2. **Live 52-Layer Parity on `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` (`tokens=[1, 2, 3, 4]`, `202,048` logits vs `llama.cpp` `ngl=99`):**
    - `cosine_similarity = 0.999931725627`, `rmse/rms = 1.912e-02`, `top-1 = 140680 == 140680` (`assistant`), **`top-5` overlap = `5/5` in exact rank order** (`140680, 198, 368, 200022, 1149`).
-   - 16-token greedy decode (`--max-tokens 16 --bench`): `assistant to=self<|message|>We need to answer: user asks "What is the difference` (`prefill_ms=15112`, `decode_ms=214234` for 15 tokens = `0.07 tok/s`, `peak_rss_kb=8906816`).
+   - 16-token greedy decode (`--max-tokens 16 --bench`): `assistant to=self<|message|>We need to answer: user asks "What is the difference` (`prefill_ms=15112`, `decode_ms=214234` for 15 tokens, `peak_rss_kb=8906816`).
+   - Bottleneck: `mg-run` is **scalar dequant-bound** (`0.07 tok/s` decode vs `1.82 tok/s` `llama.cpp` CPU `-ngl 0` and `23.47 tok/s` `llama.cpp` RTX 3060 `-ngl 99`).
 
 ## Pure-Assembly Layer 0 (Local RoPE) & Layer 3 (Global NoPE) Verification (`build/mg-layer0`, `59,240 B` Static ELF)
 
@@ -65,7 +66,7 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 # 1. Zero-download source-code autopsy against local llama.cpp
 make autopsy
 
-# 2. Build & verify all 4 zero-libc x86-64 static ELF dequantizers (bit-exact vs NumPy + libggml-base.so)
+# 2. Build & verify all 6 zero-libc x86-64 static ELFs (bit-exact vs NumPy + libggml-base.so + fp64 gates)
 make clean && make verify
 make xray
 

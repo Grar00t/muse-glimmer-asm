@@ -1,14 +1,14 @@
 # muse-glimmer-asm
 
-**66 KB zero-libc x86-64 Linux assembly inference engine & forensic dissection atlas for Meta's 30B `Muse-Glimmer-1.5` (`52` layers, `18` GGML quant formats, hybrid `SWA=2048` + `Global NoPE` KV-cache).**
+Zero-libc x86-64 Linux assembly reference runner and GGUF dissector for `Muse-Glimmer-1.5-30B` (`52` layers, hybrid `SWA=2048` + `Global NoPE` KV-cache; engine supports `18` GGML dtypes, audited GGUF contains `15` dtypes across `731` tensors).
 
-`66,856 B reproducible static ELF` · `0 libc / 0 libpthread / 0 .so` · `cos = 0.999932 vs llama.cpp (52 layers)` · `Top-5: 5/5 exact rank match` · `18 GGML dtypes` · Companion to [`Grar00t/gemma4-asm`](https://github.com/Grar00t/gemma4-asm)
+`66,856 B static ELF` · `0 libc / 0 libpthread / 0 .so` · `cos = 0.999932 vs llama.cpp (52 layers)` · `Top-5: 5/5 exact rank match` · `18 supported GGML dtypes (15 in GGUF)` · Companion to [`Grar00t/gemma4-asm`](https://github.com/Grar00t/gemma4-asm)
 
 ---
 
 ## Live 52-Layer Receipt (`Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf`, `11.8 GB`)
 
-Running all **52 layers** (`39` Local `SWA=2048 + RoPE NORM` + `13` Global `NoPE`), untied `202,048 × 6,656` LM head, `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` directly from the `mmap`'d GGUF in **66,856 bytes of pure x86-64 assembly**:
+Running all **52 layers** (`39` Local `SWA=2048 + RoPE NORM` + `13` Global `NoPE`), untied `202,048 × 6,656` LM head, `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` directly from the `mmap`'d GGUF (`66,856 B` static x86-64 ELF):
 
 ```bash
 ./build/mg-run /path/to/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf \
@@ -36,15 +36,15 @@ Measured on the exact same Linux x86-64 host (`12` CPU threads, `16 GB` RAM, NVI
 
 | Engine | Backend / Precision | Binary Surface | Prefill | Decode | Role |
 | --- | --- | --- | ---: | ---: | --- |
-| **`build/mg-run`** | CPU 12T, **exact FP32 act/KV** (scalar dequant -> AVX2/FMA) | `66,856 B` static ELF (`0 .so`, zero libc) | `15.11 s` (`pp4`, `0.26 tok/s`) | `0.07 tok/s` (`14.28 s/tok`, `8.49 GiB` RSS) | Zero-dependency audit & FP32 reference |
-| **`llama.cpp`** (`2f90a7aab`) | CPU 12T (`-ngl 0`), fused `Q8_K` SIMD matmul | Shared C++ stack | `2.43 tok/s` (`pp4`) | `1.82 tok/s` (`tg15`) | Production CPU inference |
-| **`llama.cpp`** (`2f90a7aab`) | RTX 3060 12GB (`-ngl 99`, `sm_86`, CUDA FA `q4_1`) | `~113 MB` CUDA libs | `656.79 tok/s` (`pp512`) | `23.47 tok/s` (`tg128`) | Production GPU inference on $250 12GB card |
+| **`build/mg-run`** | CPU 12T, FP32 act/KV (scalar dequant -> AVX2/FMA) | `66,856 B` static ELF (`0 .so`, zero libc) | `15.11 s` (`pp4`, `0.26 tok/s`) | `0.07 tok/s` (`14.28 s/tok`, `8.49 GiB` RSS) | Zero-libc audit & FP32 reference |
+| **`llama.cpp`** (`2f90a7aab`) | CPU 12T (`-ngl 0`), fused `Q8_K` SIMD matmul | Shared C++ stack | `2.43 tok/s` (`pp4`) | `1.82 tok/s` (`tg15`) | CPU baseline |
+| **`llama.cpp`** (`2f90a7aab`) | RTX 3060 12GB (`-ngl 99`, `sm_86`, CUDA FA `q4_1`) | `~113 MB` CUDA libs | `656.79 tok/s` (`pp512`) | `23.47 tok/s` (`tg128`) | GPU baseline |
 
-*(Honest engineering note: `mg-run` dequantizes every weight row to exact FP32 with FP32 activations/KV for `cos=1.000000000000` fp64 reference precision in `66 KB`, whereas `llama.cpp` uses quantized-activation `Q8_K`/`Q8_1` integer dot kernels and CUDA FlashAttention for speed.)*
+**Bottleneck & dtype scope:** `build/mg-run` is **scalar dequant-bound** — every weight row is dequantized to FP32 on the fly before AVX2/FMA accumulation with FP32 activations/KV, producing `0.07 tok/s` decode vs `1.82 tok/s` on `llama.cpp` CPU (`Q8_K` SIMD dot kernels) and `23.47 tok/s` on `llama.cpp` RTX 3060 (CUDA FlashAttention). Engine capability is **18 GGML dtypes** (`asm/common/dequant_lib.s`); the audited `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` file contains **15 dtypes** across `731` tensors (`BF16`, `F32`, `Q8_0`, `Q4_K`, `Q3_K`, `Q2_K`, `Q2_0`, `IQ4_XS`, `IQ3_S`, `IQ3_XXS`, `IQ2_S`, `IQ2_XS`, `IQ2_XXS`, `IQ1_M`, `IQ1_S`; `F16`, `Q6_K`, `IQ4_NL` are absent from the file).
 
 ---
 
-## Repository Map (Multi-Model Pure-Assembly Atlas)
+## Repository Map
 
 ```text
 muse-glimmer-asm/
@@ -62,9 +62,9 @@ muse-glimmer-asm/
 │           ├── layer_run.s        # Single-layer stage dissector (--layer 0..51 --stage ..., 59,240 B)
 │           └── run.s              # Full 52-layer runner + hybrid SWA/NoPE KV + untied head (66,856 B)
 ├── docs/
-│   ├── ATLAS.md                   # Pure-Assembly LLM Architecture & Quantization Encyclopedia
+│   ├── ATLAS.md                   # Architecture & GGML quantization reference
 │   ├── EQUATIONS.md               # Verified bit-layout & math equations
-│   └── ADDING_A_MODEL.md          # 5-step blueprint for adding new LLM architectures in x86-64 asm
+│   └── ADDING_A_MODEL.md          # 5-step checklist for adding an architecture in x86-64 asm
 ├── tools/
 │   ├── gen_iq_tables.py           # Extracts verified GGML_TABLE_BEGIN tables from llama.cpp
 │   └── mg_dissect.py              # Byte-level GGUF dissector + llama.cpp source-code auditor
