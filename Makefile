@@ -130,6 +130,8 @@ verify: all
 	$(PY) tests/verify_iq3_s.py
 	$(PY) tests/verify_layer0_fp64.py
 	$(PY) tests/verify_run_fp64.py
+	$(PY) tests/verify_fused_dot.py
+	$(PY) tests/test_swa_wrap.py
 	$(PY) tests/test_dissect.py
 	$(PY) tests/verify_k_iq_extra.py
 

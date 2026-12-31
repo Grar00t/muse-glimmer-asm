@@ -33,17 +33,25 @@ Both models sit in the ~30B dense hybrid-SWA design class and share two converge
 6. **IQ3_S Grid Width & Scale Formula**: `iq3s_grid` has **512** `uint32_t` entries (4 bytes per entry, two lookups `grid1`/`grid2` per 8 outputs), and its sub-block scale is `d * (1 + 2 * nibble)` — completely different from `IQ2_S`/`IQ2_XS` (`d * (0.5 + nibble) * 0.25`).
 7. **RoPE Pairing Divergence (`NORM` vs `NEOX`)**: `Muse-Glimmer` (`llama-model.cpp:3502`) uses **`LLAMA_ROPE_TYPE_NORM`** (consecutive pairs `(2j, 2j+1)`), whereas `Gemma 4` uses **`LLAMA_ROPE_TYPE_NEOX`** (half-split pairs `(j, j + hd/2)`). Reusing Gemma 4's `rotate_half` silently corrupts every local attention layer.
 
-## Pure-Assembly 52-Layer Verification & Live `llama.cpp` Parity (`build/mg-run`, `66,856 B`)
+## Pure-Assembly 52-Layer Verification & Live `llama.cpp` Parity (`build/mg-run`, `67,032 B`)
 
 `asm/models/muse_glimmer/run.s` + `asm/common/dequant_lib.s` runs all **52 layers** (`39` local `SWA=2048 + RoPE NORM`, `13` global `NoPE`), `output_norm`, untied `output.weight` (`202,048 × 6,656`), `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` (engine capability: **18 GGML dtypes**; audited `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` tensor census: **15 dtypes** across `731` tensors):
 
 1. **Synthetic 4-Layer (`L0..L2` Local + `L3` Global NoPE) fp64 Gate (`tests/verify_run_fp64.py`):**
    - 1-token prefill: `cos=1.000000000000`, `rmse/rms=2.853e-08`, `max_abs=1.102e-06`
    - 3-step KV-cached autoregressive decode (`cur_pos = 0 -> 2 -> 3 -> 4`): `cos=1.000000000000`, `rmse/rms=3.586e-08`, `--threads 1 == --threads 4` **bit-exact**
-2. **Live 52-Layer Parity on `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` (`tokens=[1, 2, 3, 4]`, `202,048` logits vs `llama.cpp` `ngl=99`):**
-   - `cosine_similarity = 0.999931725627`, `rmse/rms = 1.912e-02`, `top-1 = 140680 == 140680` (`assistant`), **`top-5` overlap = `5/5` in exact rank order** (`140680, 198, 368, 200022, 1149`).
-   - 16-token greedy decode (`--max-tokens 16 --bench`): `assistant to=self<|message|>We need to answer: user asks "What is the difference` (`prefill_ms=15112`, `decode_ms=214234` for 15 tokens, `peak_rss_kb=8906816`).
-   - Bottleneck: `mg-run` is **scalar dequant-bound** (`0.07 tok/s` decode vs `1.82 tok/s` `llama.cpp` CPU `-ngl 0` and `23.47 tok/s` `llama.cpp` RTX 3060 `-ngl 99`).
+2. **SWA-2048 Ring-Buffer Wrap & Eviction Gate (`tests/test_swa_wrap.py`):**
+   - Links actual `build/muse_run.o` (`kv_write_rows` + `attention_gqa16`) and runs `2,060` autoregressive steps (`cur_pos = 0..2059`) crossing `SWA_WIN = 2048` with a 64-float scores redzone (`redzone=CLEAN`).
+   - Exact fp64 parity: `SWA_worst_rel = 1.738e-06`, `Global_worst_rel = 1.557e-06`; planted canary spikes at `pos 0..11` are fully evicted at `pos=2059` in Local SWA (`mean=+0.0004`) and preserved in Global NoPE (`mean=-24.8364`).
+3. **Fused AVX2/FMA Dequant-Dot Gate (`tests/verify_fused_dot.py`):**
+   - Verifies `fused_dot_row` across `IQ2_S` (`3.05e-07`), `IQ2_XS` (`4.21e-07`), `IQ3_XXS` (`2.48e-07`), and `IQ3_S` (`2.79e-07`) against `fp64` oracle at `H=6656`.
+4. **Live 52-Layer Parity on `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` (`tokens=[1, 2, 3, 4]`, `202,048` logits):**
+   - vs clean CPU `llama.cpp` (`-ngl 0`, `type_k=F32`, `type_v=F32`, `FA=OFF`, `Q8_K` activations): `cosine_similarity = 0.999812362299`, `rmse/rms = 2.470e-02`, `top-5 = 5/5` exact rank order, `top-20 = 20/20`, and **`16/16` exact greedy tokens** (`140680, 328, 19669, 200023, 2991, 1657, 328, 3168, 38, 1941, 37939, 392, 3668, 373, 290, 5326`).
+   - vs CUDA `llama.cpp` (`-ngl 99`, `Q8_1` activations): `cosine_similarity = 0.999931725627`, `rmse/rms = 1.912e-02`, `top-5 = 5/5` exact rank order.
+   - Speedup (`--bench`, 12 threads): fused AVX2/FMA decode reaches **`0.31 tok/s`** (`3.225 s/tok`, `4.43×` over scalar `0.07 tok/s`, `peak_rss_kb=8904780`) at `67,032 B` (`+176 B`).
+5. **Vision Perception Encoder Dissection (`mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`, `tools/mg_dissect.py`):**
+   - `ViT-G/14` (`50` layers, `810` tensors, `1,921,845,760` params, `Q8_0` 303 + `F32` 507, `0` alignment gaps, `0` NaN/Inf).
+   - Temporal 2-frame patch conv (`v.patch_embd.weight` `W0` + `v.patch_embd.weight.1` `W1`, `[14, 14, 3, 1536] F32`): static image kernel `W_sum = W0 + W1` (`rms=0.050346`, `L2=47.8460`) vs motion kernel `W_diff = W0 - W1` (`rms=0.006116`, `L2=5.8122`, top motion filter `#1209` with `cos(W0,W1)=-0.8617`).
 
 ## Pure-Assembly Layer 0 (Local RoPE) & Layer 3 (Global NoPE) Verification (`build/mg-layer0`, `59,240 B` Static ELF)
 

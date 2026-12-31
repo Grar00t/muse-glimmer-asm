@@ -199,6 +199,8 @@ logits_mmap_ptr:    .skip 8
 logits_mmap_len:    .skip 8
 kv_pool_ptr:        .skip 8
 kv_pool_len:        .skip 8
+.globl scores_mmap_ptr, cur_pos, ntok, kv_cur_base, kv_cur_cap, kv_cur_global
+.globl qbuf, kbuf, vbuf, att
 scores_mmap_ptr:    .skip 8
 scores_mmap_len:    .skip 8
 layer_idx:          .skip 8
@@ -910,6 +912,7 @@ run_one_layer:
 
 # ---- Hybrid KV-Cache Writer ----
 # Assumes r8 = cur_pos, r9 = kv_base, r10 = kv_cap, r11d = is_global (0=local, 1=global)
+.globl kv_write_rows
 kv_write_rows:
     push    rbx
     push    rcx
@@ -957,6 +960,7 @@ kv_write_rows:
 # ---- 16:1 GQA Causal SDPA over Hybrid SWA/Global KV Cache ----
 # Uses relative index j = 0 .. (n_keys - 1) into scores_mmap_ptr[] to avoid overflow
 # when cur_pos > 2048, and preserves rdi = &att[t, h] across .Lag_v / .Lag_acc.
+.globl attention_gqa16
 attention_gqa16:
     push    rbx
     push    rbp
@@ -1800,6 +1804,20 @@ matmul_worker_slice:
 .Lmws_row:
     cmp     rbx, [rsp + 8]
     jae     .Lmws_done
+    cmp     qword ptr [rip + ntok], 1
+    jne     .Lmws_fallback
+    mov     rsi, r12
+    mov     rdi, [rip + job_X]
+    mov     rcx, r15
+    mov     edx, dword ptr [rip + job_dt]
+    call    fused_dot_row
+    test    eax, eax
+    jz      .Lmws_fallback
+    vmovss  dword ptr [r14 + rbx * 4], xmm0
+    add     r12, [rip + job_stride]
+    inc     rbx
+    jmp     .Lmws_row
+.Lmws_fallback:
     mov     rsi, r12
     mov     rdi, [rsp]
     mov     rcx, r15
@@ -1898,6 +1916,13 @@ lm_head_worker_slice:
     cmp     rbx, [rsp + 8]
     jae     .Llh_done
     mov     rsi, r12
+    lea     rdi, [rip + hbuf]
+    mov     ecx, H
+    mov     edx, dword ptr [rip + job_dt]
+    call    fused_dot_row
+    test    eax, eax
+    jnz     .Llh_have_dot
+    mov     rsi, r12
     mov     rdi, r14
     mov     ecx, H
     mov     edx, dword ptr [rip + job_dt]
@@ -1906,6 +1931,7 @@ lm_head_worker_slice:
     lea     rdi, [rip + hbuf]
     mov     ecx, H
     call    dot_avx2
+.Llh_have_dot:
     vmovss  dword ptr [rsp], xmm0
     fld     dword ptr [rsp]
     fmul    qword ptr [rip + d_logit_scale]

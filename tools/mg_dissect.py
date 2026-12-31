@@ -225,6 +225,77 @@ def dissect_gguf(path: Path) -> dict:
                 "inf": int(np.isinf(arr).sum()),
             }
 
+        # Vision Perception Encoder (mmproj ViT-G/14) temporal patch_embd audit
+        vision_audit = None
+        t_by_name = {t["name"]: t for t in tensors}
+        if "v.patch_embd.weight" in t_by_name:
+            def _load_f32_tensor(tinfo: dict) -> np.ndarray | None:
+                abs_off = data_start + tinfo["offset"]
+                raw = mm[abs_off:abs_off + tinfo["nbytes"]]
+                if tinfo["dtype_id"] == 0:
+                    return np.frombuffer(raw, dtype=np.float32).copy()
+                if tinfo["dtype_id"] == 1:
+                    return np.frombuffer(raw, dtype=np.float16).astype(np.float32)
+                if tinfo["dtype_id"] == 30:
+                    return (np.frombuffer(raw, dtype=np.uint16).astype(np.uint32) << 16).view(np.float32)
+                return None
+
+            v_layers = sorted({int(m.group(1)) for t in tensors if (m := re.match(r"^v\.blk\.(\d+)\.", t["name"]))})
+            mm_tensors = [t["name"] for t in tensors if t["name"].startswith("mm.")]
+            w0_info = t_by_name["v.patch_embd.weight"]
+            w1_info = t_by_name.get("v.patch_embd.weight.1")
+            w0 = _load_f32_tensor(w0_info)
+            w1 = _load_f32_tensor(w1_info) if w1_info is not None else None
+            va = {
+                "projector_type": kv.get("clip.vision.projector_type") or kv.get("clip.projector_type", "unknown"),
+                "vision_layers": len(v_layers),
+                "mm_projector_tensors": len(mm_tensors),
+                "has_temporal_patch_merge": w1_info is not None,
+                "patch_embd_0_dims": w0_info["dims"],
+                "patch_embd_0_dtype": w0_info["dtype"],
+            }
+            if w0 is not None:
+                n_out = w0_info["dims"][-1]
+                w0_2d = w0.reshape(n_out, -1).astype(np.float64)
+                va["W0"] = {
+                    "min": float(w0_2d.min()),
+                    "max": float(w0_2d.max()),
+                    "rms": float(np.sqrt(np.mean(w0_2d * w0_2d))),
+                    "total_l2": float(np.linalg.norm(w0_2d)),
+                    "nan": int(np.isnan(w0_2d).sum()),
+                    "inf": int(np.isinf(w0_2d).sum()),
+                }
+                if w1 is not None and w1.size == w0.size:
+                    w1_2d = w1.reshape(n_out, -1).astype(np.float64)
+                    wsum = w0_2d + w1_2d
+                    wdiff = w0_2d - w1_2d
+                    diff_l2 = np.linalg.norm(wdiff, axis=1)
+                    top_m = int(np.argmax(diff_l2))
+                    c_m = float(
+                        np.dot(w0_2d[top_m], w1_2d[top_m])
+                        / (np.linalg.norm(w0_2d[top_m]) * np.linalg.norm(w1_2d[top_m]) + 1e-30)
+                    )
+                    va["W1"] = {
+                        "min": float(w1_2d.min()),
+                        "max": float(w1_2d.max()),
+                        "rms": float(np.sqrt(np.mean(w1_2d * w1_2d))),
+                        "total_l2": float(np.linalg.norm(w1_2d)),
+                        "nan": int(np.isnan(w1_2d).sum()),
+                        "inf": int(np.isinf(w1_2d).sum()),
+                    }
+                    va["W_sum"] = {
+                        "rms": float(np.sqrt(np.mean(wsum * wsum))),
+                        "total_l2": float(np.linalg.norm(wsum)),
+                    }
+                    va["W_diff"] = {
+                        "rms": float(np.sqrt(np.mean(wdiff * wdiff))),
+                        "total_l2": float(np.linalg.norm(wdiff)),
+                        "strongest_motion_filter": top_m,
+                        "strongest_motion_l2": float(diff_l2[top_m]),
+                        "strongest_motion_cos_w0_w1": c_m,
+                    }
+            vision_audit = va
+
     # Layer structural check
     layer_ids = sorted({int(m.group(1)) for t in tensors if (m := re.match(r"^blk\.(\d+)\.", t["name"]))})
     has_attn_gate = sum(1 for t in tensors if t["name"].endswith(".attn_gate.weight"))
@@ -253,6 +324,7 @@ def dissect_gguf(path: Path) -> dict:
         "untied_output_weight": has_output_weight and has_tok_embd,
         "dtype_census": dict(sorted(dtype_stats.items(), key=lambda x: -x[1]["bytes"])),
         "norm_audit": norm_audit,
+        "vision_audit": vision_audit,
         "kv_summary": arch_kv,
     }
 
@@ -353,6 +425,27 @@ def print_gguf_report(rep: dict) -> None:
     for dt, st in rep["dtype_census"].items():
         bpw = (st["bytes"] * 8.0) / st["params"] if st["params"] else 0.0
         print(f"  {dt:8s}  tensors={st['tensors']:4d}  params={st['params']:14,d}  bytes={st['bytes']:13,d}  bpw={bpw:.3f}")
+    if rep.get("vision_audit"):
+        va = rep["vision_audit"]
+        print("\n--- Vision Perception Encoder (mmproj) Audit ---")
+        print(
+            f"  projector_type={va['projector_type']}  vision_layers={va['vision_layers']}  "
+            f"mm_tensors={va['mm_projector_tensors']}  temporal_merge={va['has_temporal_patch_merge']}  "
+            f"patch_dims={va['patch_embd_0_dims']} ({va['patch_embd_0_dtype']})"
+        )
+        if "W0" in va:
+            w0 = va["W0"]
+            print(f"  W0     rms={w0['rms']:.6f}  total_l2={w0['total_l2']:.4f}  min={w0['min']:.6f}  max={w0['max']:.6f}  nan={w0['nan']} inf={w0['inf']}")
+        if "W1" in va:
+            w1 = va["W1"]
+            ws = va["W_sum"]
+            wd = va["W_diff"]
+            print(f"  W1     rms={w1['rms']:.6f}  total_l2={w1['total_l2']:.4f}  min={w1['min']:.6f}  max={w1['max']:.6f}  nan={w1['nan']} inf={w1['inf']}")
+            print(f"  W_sum  rms={ws['rms']:.6f}  total_l2={ws['total_l2']:.4f}  (static image kernel: W0 + W1)")
+            print(
+                f"  W_diff rms={wd['rms']:.6f}  total_l2={wd['total_l2']:.4f}  "
+                f"top_motion_filter=#{wd['strongest_motion_filter']} (l2={wd['strongest_motion_l2']:.4f}, cos_w0_w1={wd['strongest_motion_cos_w0_w1']:.4f})"
+            )
     if rep["norm_audit"]:
         print("\n--- 1D Norm & QK-Scale Audit (Sample Layers) ---")
         for name, st in sorted(rep["norm_audit"].items()):

@@ -2,32 +2,33 @@
 
 Zero-libc x86-64 Linux assembly reference runner and GGUF dissector for `Muse-Glimmer-1.5-30B` (`52` layers, hybrid `SWA=2048` + `Global NoPE` KV-cache; engine supports `18` GGML dtypes, audited GGUF contains `15` dtypes across `731` tensors).
 
-`66,856 B static ELF` · `0 libc / 0 libpthread / 0 .so` · `cos = 0.999932 vs llama.cpp (52 layers)` · `Top-5: 5/5 exact rank match` · `18 supported GGML dtypes (15 in GGUF)` · Companion to [`Grar00t/gemma4-asm`](https://github.com/Grar00t/gemma4-asm)
+`67,032 B static ELF` · `0 libc / 0 libpthread / 0 .so` · `16/16 exact tokens & 5/5 Top-5 vs llama.cpp CPU` · `0.31 tok/s FP32 AVX2 fused (4.43× speedup)` · `18 supported GGML dtypes (15 in GGUF)` · Companion to [`Grar00t/gemma4-asm`](https://github.com/Grar00t/gemma4-asm)
 
 ---
 
 ## Live 52-Layer Receipt (`Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf`, `11.8 GB`)
 
-Running all **52 layers** (`39` Local `SWA=2048 + RoPE NORM` + `13` Global `NoPE`), untied `202,048 × 6,656` LM head, `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` directly from the `mmap`'d GGUF (`66,856 B` static x86-64 ELF):
+Running all **52 layers** (`39` Local `SWA=2048 + RoPE NORM` + `13` Global `NoPE`), untied `202,048 × 6,656` LM head, `logit_scale = 1/sqrt(26)`, and `tanh` softcap `20.0` directly from the `mmap`'d GGUF (`67,032 B` static x86-64 ELF):
 
 ```bash
 ./build/mg-run /path/to/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf \
   --tokens 1,2,3,4 --layers 52 --threads auto --max-tokens 16 --bench --quiet
 ```
 
-- **16 greedy autoregressive tokens generated (`cur_pos = 0 -> 4 -> ... -> 19`):**
+- **16-token greedy trajectory parity (`cur_pos = 0 -> 4 -> ... -> 19`, `temp = 0`, no chat template):**
   ```text
-  IDs:  140680, 328, 19669, 200023, 2991, 1657, 328, 3168, 38, 1941, 37939, 392, 3668, 373, 290, 5326
-  Text: assistant to=self<|message|>We need to answer: user asks "What is the difference
+  mg-run (FP32 asm):              140680, 328, 19669, 200023, 2991, 1657, 328, 3168, 38, 1941, 37939, 392, 3668, 373, 290, 5326
+  llama.cpp CPU (-ngl 0 F32 KV):  140680, 328, 19669, 200023, 2991, 1657, 328, 3168, 38, 1941, 37939, 392, 3668, 373, 290, 5326
+  Match:                          16 / 16 exact token-for-token
+  Text:                           assistant to=self<|message|>We need to answer: user asks "What is the difference
   ```
-- **52-layer logits parity vs `llama.cpp` (`2f90a7aab`, `ngl=99`, `202,048` FP32 logits on `[1, 2, 3, 4]`):**
-  - `cosine_similarity = 0.999931725627`
-  - `rmse = 1.801249e-01` · `rmse/rms = 1.912419e-02` · `max_abs = 6.274652e-01`
-  - **`top-1` match:** `140680 == 140680` (`assistant`)
-  - **`top-5` overlap:** **`5/5` in exact rank order** (`140680` `assistant`, `198` `\n`, `368` `\n\n`, `200022` `<|start|>`, `1149` `]\n`)
-- **Measured `--bench` telemetry (`12` raw `sys_clone`/`sys_futex` threads):**
+- **52-layer step-0 logits parity (`202,048` FP32 logits on `[1, 2, 3, 4]`):**
+  - vs `llama.cpp` clean CPU (`2f90a7aab`, `-ngl 0`, `type_k=F32`, `type_v=F32`, `FA=OFF`, `Q8_K` activations): `cosine_similarity = 0.999812362299`, `rmse = 2.326e-01` (`rmse/rms = 2.470e-02`), **`top-1 = 140680`**, **`top-5 = 5/5` exact rank order**, **`top-20 = 20/20`**.
+  - vs `llama.cpp` CUDA (`2f90a7aab`, `-ngl 99`, `Q8_1` activations): `cosine_similarity = 0.999931725627`, `rmse = 1.801e-01` (`rmse/rms = 1.912e-02`), **`top-5 = 5/5` exact rank order** (`140680`, `198`, `368`, `200022`, `1149`).
+- **Measured `--bench` telemetry (`12` raw `sys_clone`/`sys_futex` threads, before vs after fused AVX2/FMA):**
   ```text
-  BENCH binary_bytes=66856 mmap_bytes=11805729024 peak_rss_kb=8906816 threads=12 prefill_tokens=4 prefill_ms=15112 decode_tokens=15 decode_ms=214234 decode_tok_per_sec=0.07
+  Scalar dequant baseline (66,856 B): decode_tokens=15 decode_ms=214234 decode_tok_per_sec=0.07 (14.28 s/tok) peak_rss_kb=8906816
+  Fused AVX2/FMA FP32     (67,032 B): decode_tokens=4  decode_ms=12901  decode_tok_per_sec=0.31 (3.225 s/tok, 4.43x) peak_rss_kb=8904780
   ```
 
 ## Same-Host Benchmark Comparison (`Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf`, `10.98 GiB`)
@@ -36,11 +37,11 @@ Measured on the exact same Linux x86-64 host (`12` CPU threads, `16 GB` RAM, NVI
 
 | Engine | Backend / Precision | Binary Surface | Prefill | Decode | Role |
 | --- | --- | --- | ---: | ---: | --- |
-| **`build/mg-run`** | CPU 12T, FP32 act/KV (scalar dequant -> AVX2/FMA) | `66,856 B` static ELF (`0 .so`, zero libc) | `15.11 s` (`pp4`, `0.26 tok/s`) | `0.07 tok/s` (`14.28 s/tok`, `8.49 GiB` RSS) | Zero-libc audit & FP32 reference |
+| **`build/mg-run` (fused AVX2)** | CPU 12T, FP32 act/KV (`fused_dot_row` on `IQ2_S`/`IQ2_XS`/`IQ3_XXS`/`IQ3_S`) | `67,032 B` static ELF (`0 .so`, zero libc) | `15.11 s` warm / `51.10 s` cold (`pp4`) | **`0.31 tok/s`** (`3.23 s/tok`, `4.43×` vs scalar `0.07`, `8.49 GiB` RSS) | Zero-libc audit & exact FP32 reference |
 | **`llama.cpp`** (`2f90a7aab`) | CPU 12T (`-ngl 0`), fused `Q8_K` SIMD matmul | Shared C++ stack | `2.43 tok/s` (`pp4`) | `1.82 tok/s` (`tg15`) | CPU baseline |
 | **`llama.cpp`** (`2f90a7aab`) | RTX 3060 12GB (`-ngl 99`, `sm_86`, CUDA FA `q4_1`) | `~113 MB` CUDA libs | `656.79 tok/s` (`pp512`) | `23.47 tok/s` (`tg128`) | GPU baseline |
 
-**Bottleneck & dtype scope:** `build/mg-run` is **scalar dequant-bound** — every weight row is dequantized to FP32 on the fly before AVX2/FMA accumulation with FP32 activations/KV, producing `0.07 tok/s` decode vs `1.82 tok/s` on `llama.cpp` CPU (`Q8_K` SIMD dot kernels) and `23.47 tok/s` on `llama.cpp` RTX 3060 (CUDA FlashAttention). Engine capability is **18 GGML dtypes** (`asm/common/dequant_lib.s`); the audited `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf` file contains **15 dtypes** across `731` tensors (`BF16`, `F32`, `Q8_0`, `Q4_K`, `Q3_K`, `Q2_K`, `Q2_0`, `IQ4_XS`, `IQ3_S`, `IQ3_XXS`, `IQ2_S`, `IQ2_XS`, `IQ2_XXS`, `IQ1_M`, `IQ1_S`; `F16`, `Q6_K`, `IQ4_NL` are absent from the file).
+**Bottleneck & dtype scope:** Replacing scalar row dequantization with branchless 8-lane AVX2/FMA fused `dequant-dot` (`fused_dot_row`) on the 4 dominant formats (`IQ2_S` 66, `IQ2_XS` 62, `IQ3_XXS` 55, `IQ3_S` 26 incl. `output.weight` = `209/313` projection matrices, `71.5%` of non-embedding weights) cut decode latency `4.43×` (`14.28 s/tok -> 3.23 s/tok`, implied weight bandwidth `0.64 -> 2.83 GB/s`) while staying 100% FP32 (`rel <= 4.21e-07` vs fp64 oracle). Remaining gap to `llama.cpp` CPU (`1.82 tok/s`) comes from `llama.cpp`'s integer `Q8_K` activation dot kernels and the remaining `28.5%` non-fused dtypes (`Q2_K`, `Q3_K`, `Q2_0`, `IQ2_XXS`, `Q8_0`). Engine capability is **18 GGML dtypes** (`asm/common/dequant_lib.s`); the audited text GGUF contains **15 dtypes** across `731` tensors (`BF16`, `F32`, `Q8_0`, `Q4_K`, `Q3_K`, `Q2_K`, `Q2_0`, `IQ4_XS`, `IQ3_S`, `IQ3_XXS`, `IQ2_S`, `IQ2_XS`, `IQ2_XXS`, `IQ1_M`, `IQ1_S`); `tools/mg_dissect.py` also audits the separate `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf` Vision Perception Encoder (`ViT-G/14`, `50` layers, `810` tensors, `1.92B` params, `W0`/`W1` temporal patch merge, top motion filter `#1209` `cos(W0,W1)=-0.8617`, `0` NaN/Inf).
 
 ---
 
@@ -95,8 +96,8 @@ python3 tools/mg_dissect.py /path/to/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf --l
 
 | Binary | Scope | Bytes | `ldd` | Reproducible `sha256` | Verification |
 | --- | --- | ---: | --- | --- | --- |
-| `build/mg-run` | Full 52-layer runner (hybrid SWA/NoPE KV, MT pool, untied head, `--bench`) | `66,856` | `not a dynamic executable` | `46ea944bd318f3018f1c6acba36aa27a7a398785d36aaf872136766a1ea9caf1` | fp64 `cos=1.000000000000` (`2.85e-08`), `t1==t4` bit-exact; live 52L `cos=0.999932` vs `llama.cpp` |
-| `build/mg-layer0` | Layer `0..51` stage dissector (`L0` RoPE NORM + `L3` NoPE, 18 GGML dtypes) | `59,240` | `not a dynamic executable` | `a2a877d7010212dfd42203711835612e8672a1aac8401f4772464d9939730327` | fp64 `cos=1.000000000000` (`L0` `4.326e-07`, `L3 NoPE` `4.375e-07`) |
+| `build/mg-run` | Full 52-layer runner (fused AVX2 `IQ2_S`/`IQ2_XS`/`IQ3_XXS`/`IQ3_S`, hybrid SWA/NoPE KV, MT pool, `--bench`) | `67,032` | `not a dynamic executable` | `d0618675577698dd063b35c0b6d13d7ec21aef12edce883ddd10e21c59b4f6d9` | fp64 `cos=1.000000000000`, `SWA-2048` 2,060-step wrap (`1.74e-06`), live 52L `16/16` tokens vs CPU `-ngl 0` |
+| `build/mg-layer0` | Layer `0..51` stage dissector (`L0` RoPE NORM + `L3` NoPE, 18 GGML dtypes) | `63,512` | `not a dynamic executable` | `19387ca222af321719189a235bdfef1b6308686cb99b6439c8f33bc5e3f398f9` | fp64 `cos=1.000000000000` (`L0` `4.326e-07`, `L3 NoPE` `4.375e-07`) |
 | `build/mg-q2-dequant` | `Q2_0` (`42`, `18 B -> 64 f32`) | `9,016` | `not a dynamic executable` | `78d50be1e129d26a5745511f3b4fb01cd3fb77f79c9969af711bdba5d95e8a56` | NumPy + `libggml-base.so` bit-exact |
 | `build/mg-iq2s-dequant` | `IQ2_S` (`22`, `82 B -> 256 f32`) | `17,384` | `not a dynamic executable` | `22228df60fff25e628ae734b463e71c6a0faf8112612300e8889330edf3fc449` | NumPy + `libggml-base.so` bit-exact |
 | `build/mg-iq2xs-dequant` | `IQ2_XS` (`17`, `74 B -> 256 f32`) | `13,456` | `not a dynamic executable` | `e68c5f7af40959beac5e9a989ce4e6345fe7739d7068a2fb75ae8178994f1ab7` | NumPy + `libggml-base.so` bit-exact |

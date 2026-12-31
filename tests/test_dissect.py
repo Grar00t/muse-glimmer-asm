@@ -103,9 +103,63 @@ def main() -> None:
         assert a["source_evidence"]["gemma4"]["proportional_rope"][0] > 0
         assert a["source_evidence"]["muse_spark"]["tokenizer_l4_202k"][0] > 0
 
+        # Synthetic Vision Perception Encoder (mmproj) GGUF self-test (W0 + W1 temporal merge)
+        mm_path = Path(td) / "synthetic_mmproj.gguf"
+        mm_json = Path(td) / "mm_receipt.json"
+        mbuf = bytearray()
+        mkvs = [
+            ("general.architecture", 8, "clip"),
+            ("general.alignment", 4, 32),
+            ("clip.projector_type", 8, "muse_glimmer_1_5"),
+        ]
+        w0 = np.ones((4, 3, 14, 14), dtype=np.float32) * 0.05
+        w1 = w0.copy()
+        w1[2] = -w0[2]  # filter #2 is a pure motion detector (cos = -1.0)
+        mtensors = [
+            ("v.patch_embd.weight", [14, 14, 3, 4], 0, w0.tobytes()),
+            ("v.patch_embd.weight.1", [14, 14, 3, 4], 0, w1.tobytes()),
+            ("v.blk.0.ln2.weight", [64], 0, np.ones(64, dtype=np.float32).tobytes()),
+            ("mm.0.weight", [64, 4], 8, bytes(8 * 34)),
+        ]
+        mbuf.extend(struct.pack("<4sIQQ", b"GGUF", 3, len(mtensors), len(mkvs)))
+        for k, vt, val in mkvs:
+            w_str(mbuf, k)
+            mbuf.extend(struct.pack("<I", vt))
+            if vt == 8:
+                w_str(mbuf, val)
+            else:
+                mbuf.extend(struct.pack("<I", val))
+        moff = 0
+        mpay = bytearray()
+        for name, dims, dt, raw in mtensors:
+            w_str(mbuf, name)
+            mbuf.extend(struct.pack("<I", len(dims)))
+            for d in dims:
+                mbuf.extend(struct.pack("<Q", d))
+            mbuf.extend(struct.pack("<IQ", dt, moff))
+            mpay.extend(raw)
+            mpay.extend(bytes((-len(mpay)) % 32))
+            moff = len(mpay)
+        mbuf.extend(bytes((-len(mbuf)) % 32))
+        mbuf.extend(mpay)
+        mm_path.write_bytes(mbuf)
+
+        subprocess.run(
+            [sys.executable, str(DISSECT), str(mm_path), "--json-out", str(mm_json)],
+            capture_output=True, text=True, check=True,
+        )
+        mdata = json.loads(mm_json.read_text(encoding="utf-8"))["gguf_dissection"]
+        va = mdata["vision_audit"]
+        assert va["projector_type"] == "muse_glimmer_1_5"
+        assert va["vision_layers"] == 1
+        assert va["mm_projector_tensors"] == 1
+        assert va["has_temporal_patch_merge"] is True
+        assert va["W_diff"]["strongest_motion_filter"] == 2
+        assert abs(va["W_diff"]["strongest_motion_cos_w0_w1"] - (-1.0)) < 1e-6
+
     print(
         f"PASS DISSECT_SELF_TEST: gguf_dtypes={sorted(g['dtype_census'].keys())} "
-        f"llama_cpp_rev={a['llama_cpp_rev']} muse_vs_gemma4_evidence=VERIFIED"
+        f"vision_temporal_merge=VERIFIED llama_cpp_rev={a['llama_cpp_rev']}"
     )
 
 

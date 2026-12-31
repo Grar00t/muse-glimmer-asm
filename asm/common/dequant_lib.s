@@ -6,6 +6,12 @@
 #   IQ4_NL(20), IQ3_S(21), IQ2_S(22), IQ4_XS(23), BF16(30), Q2_0(42)
 
 .section .rodata
+.align 32
+dl_v_bitmask:
+    .long 1, 2, 4, 8, 16, 32, 64, 128
+dl_v_signbit:
+    .long 0x80000000, 0x80000000, 0x80000000, 0x80000000
+    .long 0x80000000, 0x80000000, 0x80000000, 0x80000000
 .align 16
 dl_lut_q2_0:
     .long 0xbf800000, 0x00000000, 0x3f800000, 0x40000000
@@ -631,60 +637,55 @@ dequant_row:
     mov     [rsp], rcx              # nb
     vmovss  xmm7, dword ptr [rip + dl_f_half]
     vmovss  xmm8, dword ptr [rip + dl_f_quarter]
-    vmovss  xmm9, dword ptr [rip + dl_f_pos1]
-    vmovss  xmm10, dword ptr [rip + dl_f_neg1]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
     lea     r15, [rip + iq2xs_grid]
-    lea     rbx, [rip + kmask_iq2xs]
     lea     rbp, [rip + ksigns_iq2xs]
 .Liq2xs_blk:
     movzx   eax, word ptr [r12]
     call    fp16_to_fp32_bits
     vmovd   xmm0, eax
+    vmulss  xmm0, xmm0, xmm8        # d * 0.25
     xor     r8d, r8d
     xor     r10d, r10d
 .Liq2xs_ib32:
     movzx   eax, byte ptr [r12 + r8 + 66]
     mov     edx, eax
     and     edx, 0x0f
+    vxorps  xmm4, xmm4, xmm4
     vcvtsi2ss xmm4, xmm4, edx
     vaddss  xmm4, xmm4, xmm7
     vmulss  xmm4, xmm4, xmm0
-    vmulss  xmm4, xmm4, xmm8
+    vbroadcastss ymm11, xmm4
     shr     eax, 4
+    vxorps  xmm5, xmm5, xmm5
     vcvtsi2ss xmm5, xmm5, eax
     vaddss  xmm5, xmm5, xmm7
     vmulss  xmm5, xmm5, xmm0
-    vmulss  xmm5, xmm5, xmm8
+    vbroadcastss ymm12, xmm5
     xor     r9d, r9d
 .Liq2xs_l:
-    vmovaps xmm6, xmm4
+    vmovaps ymm6, ymm11
     cmp     r9d, 2
     jb      .Liq2xs_dl
-    vmovaps xmm6, xmm5
+    vmovaps ymm6, ymm12
 .Liq2xs_dl:
     movzx   eax, word ptr [r12 + r10 * 2 + 2]
     mov     edx, eax
     and     edx, 0x1ff
     shr     eax, 9
-    movzx   eax, byte ptr [rbp + rax]
-    lea     r11, [r15 + rdx * 8]
-    xor     ecx, ecx
-.Liq2xs_j:
-    movzx   edx, byte ptr [r11 + rcx]
-    vcvtsi2ss xmm1, xmm1, edx
-    vmulss  xmm1, xmm1, xmm6
-    movzx   esi, byte ptr [rbx + rcx]
-    test    eax, esi
-    vmovaps xmm2, xmm9
-    jz      .Liq2xs_pos
-    vmovaps xmm2, xmm10
-.Liq2xs_pos:
-    vmulss  xmm1, xmm1, xmm2
-    vmovss  dword ptr [r14], xmm1
-    add     r14, 4
-    inc     ecx
-    cmp     ecx, 8
-    jb      .Liq2xs_j
+    movzx   esi, byte ptr [rbp + rax]
+    vpmovzxbd ymm2, qword ptr [r15 + rdx * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm2, ymm2, ymm6
+    vmovups ymmword ptr [r14], ymm2
+    add     r14, 32
     inc     r10d
     inc     r9d
     cmp     r9d, 4
@@ -705,7 +706,7 @@ dequant_row:
     mov     eax, 1
     ret
 
-# IQ2_S (82 B -> 256 f32)
+# IQ2_S (82 B -> 256 f32, AVX2 branchless 8-lane)
 .Ldq_iq2_s:
     push    rbx
     push    r12
@@ -719,37 +720,40 @@ dequant_row:
     mov     [rsp], rcx              # nb
     vmovss  xmm7, dword ptr [rip + dl_f_half]
     vmovss  xmm8, dword ptr [rip + dl_f_quarter]
-    vmovss  xmm9, dword ptr [rip + dl_f_pos1]
-    vmovss  xmm10, dword ptr [rip + dl_f_neg1]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
     lea     r15, [rip + iq2s_grid]
-    lea     rbx, [rip + kmask_iq2xs]
 .Liq2s_blk:
     movzx   eax, word ptr [r12]
     call    fp16_to_fp32_bits
     vmovd   xmm0, eax
+    vmulss  xmm0, xmm0, xmm8        # d * 0.25
     xor     r8d, r8d
     xor     r10d, r10d
 .Liq2s_ib32:
     movzx   eax, byte ptr [r12 + r8 + 74]
     mov     edx, eax
     and     edx, 0x0f
+    vxorps  xmm4, xmm4, xmm4
     vcvtsi2ss xmm4, xmm4, edx
     vaddss  xmm4, xmm4, xmm7
     vmulss  xmm4, xmm4, xmm0
-    vmulss  xmm4, xmm4, xmm8
+    vbroadcastss ymm11, xmm4
     shr     eax, 4
+    vxorps  xmm5, xmm5, xmm5
     vcvtsi2ss xmm5, xmm5, eax
     vaddss  xmm5, xmm5, xmm7
     vmulss  xmm5, xmm5, xmm0
-    vmulss  xmm5, xmm5, xmm8
+    vbroadcastss ymm12, xmm5
+    movzx   r11d, byte ptr [r12 + r8 + 66]
     xor     r9d, r9d
 .Liq2s_l:
-    vmovaps xmm6, xmm4
+    vmovaps ymm6, ymm11
     cmp     r9d, 2
     jb      .Liq2s_dl
-    vmovaps xmm6, xmm5
+    vmovaps ymm6, ymm12
 .Liq2s_dl:
-    movzx   eax, byte ptr [r12 + r8 + 66]
+    mov     eax, r11d
     mov     ecx, 8
     sub     ecx, r9d
     sub     ecx, r9d
@@ -757,25 +761,18 @@ dequant_row:
     and     eax, 0x300
     movzx   edx, byte ptr [r12 + r10 + 2]
     or      eax, edx
-    lea     r11, [r15 + rax * 8]
     movzx   esi, byte ptr [r12 + r10 + 34]
-    xor     r13d, r13d
-.Liq2s_j:
-    movzx   eax, byte ptr [r11 + r13]
-    vcvtsi2ss xmm1, xmm1, eax
-    vmulss  xmm1, xmm1, xmm6
-    movzx   edx, byte ptr [rbx + r13]
-    test    esi, edx
-    vmovaps xmm2, xmm9
-    jz      .Liq2s_pos
-    vmovaps xmm2, xmm10
-.Liq2s_pos:
-    vmulss  xmm1, xmm1, xmm2
-    vmovss  dword ptr [r14], xmm1
-    add     r14, 4
-    inc     r13d
-    cmp     r13d, 8
-    jb      .Liq2s_j
+    vpmovzxbd ymm2, qword ptr [r15 + rax * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm2, ymm2, ymm6
+    vmovups ymmword ptr [r14], ymm2
+    add     r14, 32
     inc     r10d
     inc     r9d
     cmp     r9d, 4
@@ -795,7 +792,7 @@ dequant_row:
     mov     eax, 1
     ret
 
-# IQ3_S (110 B -> 256 f32)
+# IQ3_S (110 B -> 256 f32, AVX2 branchless 8-lane)
 .Ldq_iq3_s:
     push    rbx
     push    rbp
@@ -808,10 +805,9 @@ dequant_row:
     mov     r14, rdi
     shr     rcx, 8
     mov     [rsp], rcx              # nb
-    vmovss  xmm9, dword ptr [rip + dl_f_pos1]
-    vmovss  xmm10, dword ptr [rip + dl_f_neg1]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
     lea     r15, [rip + iq3s_grid]
-    lea     rbx, [rip + kmask_iq2xs]
 .Liq3s_blk:
     movzx   eax, word ptr [r12]
     call    fp16_to_fp32_bits
@@ -828,11 +824,13 @@ dequant_row:
 .Liq3s_slo:
     and     eax, 0x0f
     lea     eax, [eax + eax + 1]
+    vxorps  xmm6, xmm6, xmm6
     vcvtsi2ss xmm6, xmm6, eax
     vmulss  xmm6, xmm6, xmm0
+    vbroadcastss ymm6, xmm6
+    movzx   ebp, byte ptr [r12 + r8 + 66]
     xor     r9d, r9d
 .Liq3s_l:
-    movzx   ebp, byte ptr [r12 + r8 + 66]
     movzx   esi, byte ptr [r12 + r10 + 74]
     mov     eax, ebp
     mov     ecx, 8
@@ -842,52 +840,28 @@ dequant_row:
     and     eax, 256
     movzx   edx, byte ptr [r12 + r10 * 2 + 2]
     or      eax, edx
-    lea     r11, [r15 + rax * 4]
-    xor     ecx, ecx
-.Liq3s_j1:
-    movzx   eax, byte ptr [r11 + rcx]
-    vcvtsi2ss xmm1, xmm1, eax
-    vmulss  xmm1, xmm1, xmm6
-    movzx   edx, byte ptr [rbx + rcx]
-    test    esi, edx
-    vmovaps xmm2, xmm9
-    jz      .Liq3s_p1
-    vmovaps xmm2, xmm10
-.Liq3s_p1:
-    vmulss  xmm1, xmm1, xmm2
-    vmovss  dword ptr [r14], xmm1
-    add     r14, 4
-    inc     ecx
-    cmp     ecx, 4
-    jb      .Liq3s_j1
-
+    mov     ebx, dword ptr [r15 + rax * 4]
     mov     eax, ebp
-    mov     ecx, 7
-    sub     ecx, r9d
-    sub     ecx, r9d
+    dec     ecx
     shl     eax, cl
     and     eax, 256
     movzx   edx, byte ptr [r12 + r10 * 2 + 3]
     or      eax, edx
-    lea     r11, [r15 + rax * 4]
-    xor     ecx, ecx
-.Liq3s_j2:
-    movzx   eax, byte ptr [r11 + rcx]
-    vcvtsi2ss xmm1, xmm1, eax
-    vmulss  xmm1, xmm1, xmm6
-    movzx   edx, byte ptr [rbx + rcx + 4]
-    test    esi, edx
-    vmovaps xmm2, xmm9
-    jz      .Liq3s_p2
-    vmovaps xmm2, xmm10
-.Liq3s_p2:
-    vmulss  xmm1, xmm1, xmm2
-    vmovss  dword ptr [r14], xmm1
-    add     r14, 4
-    inc     ecx
-    cmp     ecx, 4
-    jb      .Liq3s_j2
-
+    mov     edx, dword ptr [r15 + rax * 4]
+    shl     rdx, 32
+    or      rdx, rbx
+    vmovq   xmm2, rdx
+    vpmovzxbd ymm2, xmm2
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm2, ymm2, ymm6
+    vmovups ymmword ptr [r14], ymm2
+    add     r14, 32
     inc     r10d
     inc     r9d
     cmp     r9d, 4
@@ -909,7 +883,7 @@ dequant_row:
     ret
 
 
-# ---- IQ3_XXS (dt=18, 98 B / 256 elems, ggml-quants.c:2690-2718) ----
+# ---- IQ3_XXS (dt=18, 98 B / 256 elems, AVX2 branchless 8-lane) ----
 .Ldq_iq3_xxs:
     push    rbx
     push    rbp
@@ -924,15 +898,15 @@ dequant_row:
     jz      .Liq3xxs_done
     mov     [rsp], rcx
     lea     r15, [rip + iq3xxs_grid]
-    lea     rbx, [rip + kmask_iq2xs]
     lea     rbp, [rip + ksigns_iq2xs]
     vmovss  xmm7, dword ptr [rip + .Ldq_ext_half]
-    vmovss  xmm9, dword ptr [rip + .Ldq_ext_pos1]
-    vmovss  xmm10, dword ptr [rip + .Ldq_ext_neg1]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
 .Liq3xxs_blk:
     movzx   eax, word ptr [r12]
     call    fp16_to_fp32_bits
     vmovd   xmm0, eax
+    vmulss  xmm0, xmm0, xmm7        # d * 0.5
     xor     r8d, r8d
     lea     r13, [r12 + 2]
 .Liq3xxs_ib32:
@@ -943,48 +917,29 @@ dequant_row:
     vcvtsi2ss xmm6, xmm6, eax
     vaddss  xmm6, xmm6, xmm7
     vmulss  xmm6, xmm0, xmm6
-    vmulss  xmm6, xmm6, xmm7
+    vbroadcastss ymm6, xmm6
     xor     r9d, r9d
 .Liq3xxs_l:
     mov     eax, r11d
     and     eax, 127
     movzx   esi, byte ptr [rbp + rax]
     movzx   eax, byte ptr [r13 + r9 * 2]
-    lea     r10, [r15 + rax * 4]
+    mov     ebx, dword ptr [r15 + rax * 4]
     movzx   eax, byte ptr [r13 + r9 * 2 + 1]
-    lea     rdx, [r15 + rax * 4]
-    xor     ecx, ecx
-.Liq3xxs_j:
-    movzx   eax, byte ptr [r10 + rcx]
-    vxorps  xmm1, xmm1, xmm1
-    vcvtsi2ss xmm1, xmm1, eax
-    vmulss  xmm1, xmm6, xmm1
-    movzx   eax, byte ptr [rbx + rcx]
-    test    esi, eax
-    vmovaps xmm2, xmm9
-    jz      .Liq3xxs_p1
-    vmovaps xmm2, xmm10
-.Liq3xxs_p1:
-    vmulss  xmm1, xmm1, xmm2
-    vmovss  dword ptr [r14 + rcx * 4], xmm1
-
-    movzx   eax, byte ptr [rdx + rcx]
-    vxorps  xmm1, xmm1, xmm1
-    vcvtsi2ss xmm1, xmm1, eax
-    vmulss  xmm1, xmm6, xmm1
-    movzx   eax, byte ptr [rbx + rcx + 4]
-    test    esi, eax
-    vmovaps xmm2, xmm9
-    jz      .Liq3xxs_p2
-    vmovaps xmm2, xmm10
-.Liq3xxs_p2:
-    vmulss  xmm1, xmm1, xmm2
-    vmovss  dword ptr [r14 + rcx * 4 + 16], xmm1
-
-    inc     ecx
-    cmp     ecx, 4
-    jb      .Liq3xxs_j
-
+    mov     edx, dword ptr [r15 + rax * 4]
+    shl     rdx, 32
+    or      rdx, rbx
+    vmovq   xmm2, rdx
+    vpmovzxbd ymm2, xmm2
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm2, ymm2, ymm6
+    vmovups ymmword ptr [r14], ymm2
     add     r14, 32
     shr     r11d, 7
     inc     r9d
@@ -1521,6 +1476,474 @@ dequant_row:
     dec     qword ptr [rsp]
     jnz     .Liq1m_blk
 .Liq1m_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ==============================================================================
+# Fused AVX2/FMA FP32 Dequant-Dot: fused_dot_row(rsi=W_row, rdi=X_row, rcx=nelems, edx=dtype)
+#   Returns: eax=1 and xmm0=dot(W_row, X_row) for fused formats (IQ2_S, IQ2_XS, IQ3_XXS, IQ3_S)
+#            eax=0 if dtype is not fused (caller falls back to dequant_row + dot_avx2).
+#   Zero rowbuf writes, zero branches in inner 8-lane loop, 100% FP32 exact.
+# ==============================================================================
+.globl fused_dot_row
+.type fused_dot_row, @function
+fused_dot_row:
+    cmp     edx, 22                 # IQ2_S (66 matrices, 6.66B params)
+    je      .Lfdot_iq2_s
+    cmp     edx, 17                 # IQ2_XS (62 matrices, 4.86B params)
+    je      .Lfdot_iq2_xs
+    cmp     edx, 18                 # IQ3_XXS (55 matrices, 4.77B params)
+    je      .Lfdot_iq3_xxs
+    cmp     edx, 21                 # IQ3_S (26 matrices incl. 202048x6656 output.weight)
+    je      .Lfdot_iq3_s
+    xor     eax, eax
+    ret
+
+# ---- Fused AVX2/FMA IQ2_S (dt=22, 82 B / 256 elems) ----
+.Lfdot_iq2_s:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    mov     [rsp], rcx
+    vxorps  ymm10, ymm10, ymm10
+    vmovss  xmm7, dword ptr [rip + dl_f_half]
+    vmovss  xmm8, dword ptr [rip + dl_f_quarter]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
+    lea     r15, [rip + iq2s_grid]
+.Lfiq2s_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    vmulss  xmm0, xmm0, xmm8        # d * 0.25
+    xor     r8d, r8d
+    xor     r10d, r10d
+.Lfiq2s_ib32:
+    movzx   eax, byte ptr [r12 + r8 + 74]
+    mov     edx, eax
+    and     edx, 0x0f
+    vxorps  xmm4, xmm4, xmm4
+    vcvtsi2ss xmm4, xmm4, edx
+    vaddss  xmm4, xmm4, xmm7
+    vmulss  xmm4, xmm4, xmm0
+    vbroadcastss ymm11, xmm4
+    shr     eax, 4
+    vxorps  xmm5, xmm5, xmm5
+    vcvtsi2ss xmm5, xmm5, eax
+    vaddss  xmm5, xmm5, xmm7
+    vmulss  xmm5, xmm5, xmm0
+    vbroadcastss ymm12, xmm5
+    movzx   r11d, byte ptr [r12 + r8 + 66]
+
+    # l = 0 (dl_lo)
+    mov     eax, r11d
+    shl     eax, 8
+    and     eax, 0x300
+    movzx   edx, byte ptr [r12 + r10 + 2]
+    or      eax, edx
+    movzx   esi, byte ptr [r12 + r10 + 34]
+    vpmovzxbd ymm2, qword ptr [r15 + rax * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm1, ymm2, ymmword ptr [r14]
+
+    # l = 1 (dl_lo)
+    mov     eax, r11d
+    shl     eax, 6
+    and     eax, 0x300
+    movzx   edx, byte ptr [r12 + r10 + 3]
+    or      eax, edx
+    movzx   esi, byte ptr [r12 + r10 + 35]
+    vpmovzxbd ymm2, qword ptr [r15 + rax * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vfmadd231ps ymm1, ymm2, ymmword ptr [r14 + 32]
+    vfmadd231ps ymm10, ymm1, ymm11
+
+    # l = 2 (dl_hi)
+    mov     eax, r11d
+    shl     eax, 4
+    and     eax, 0x300
+    movzx   edx, byte ptr [r12 + r10 + 4]
+    or      eax, edx
+    movzx   esi, byte ptr [r12 + r10 + 36]
+    vpmovzxbd ymm2, qword ptr [r15 + rax * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm1, ymm2, ymmword ptr [r14 + 64]
+
+    # l = 3 (dl_hi)
+    mov     eax, r11d
+    shl     eax, 2
+    and     eax, 0x300
+    movzx   edx, byte ptr [r12 + r10 + 5]
+    or      eax, edx
+    movzx   esi, byte ptr [r12 + r10 + 37]
+    vpmovzxbd ymm2, qword ptr [r15 + rax * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vfmadd231ps ymm1, ymm2, ymmword ptr [r14 + 96]
+    vfmadd231ps ymm10, ymm1, ymm12
+
+    add     r14, 128
+    add     r10d, 4
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Lfiq2s_ib32
+    add     r12, 82
+    dec     qword ptr [rsp]
+    jnz     .Lfiq2s_blk
+
+    vextractf128 xmm1, ymm10, 1
+    vaddps  xmm0, xmm10, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- Fused AVX2/FMA IQ2_XS (dt=17, 74 B / 256 elems) ----
+.Lfdot_iq2_xs:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    mov     [rsp], rcx
+    vxorps  ymm10, ymm10, ymm10
+    vmovss  xmm7, dword ptr [rip + dl_f_half]
+    vmovss  xmm8, dword ptr [rip + dl_f_quarter]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
+    lea     r15, [rip + iq2xs_grid]
+    lea     rbp, [rip + ksigns_iq2xs]
+.Lfiq2xs_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    vmulss  xmm0, xmm0, xmm8        # d * 0.25
+    xor     r8d, r8d
+    xor     r10d, r10d
+.Lfiq2xs_ib32:
+    movzx   eax, byte ptr [r12 + r8 + 66]
+    mov     edx, eax
+    and     edx, 0x0f
+    vxorps  xmm4, xmm4, xmm4
+    vcvtsi2ss xmm4, xmm4, edx
+    vaddss  xmm4, xmm4, xmm7
+    vmulss  xmm4, xmm4, xmm0
+    vbroadcastss ymm11, xmm4
+    shr     eax, 4
+    vxorps  xmm5, xmm5, xmm5
+    vcvtsi2ss xmm5, xmm5, eax
+    vaddss  xmm5, xmm5, xmm7
+    vmulss  xmm5, xmm5, xmm0
+    vbroadcastss ymm12, xmm5
+
+    # l = 0 (dl_lo)
+    movzx   eax, word ptr [r12 + r10 * 2 + 2]
+    mov     edx, eax
+    and     edx, 0x1ff
+    shr     eax, 9
+    movzx   esi, byte ptr [rbp + rax]
+    vpmovzxbd ymm2, qword ptr [r15 + rdx * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm1, ymm2, ymmword ptr [r14]
+
+    # l = 1 (dl_lo)
+    movzx   eax, word ptr [r12 + r10 * 2 + 4]
+    mov     edx, eax
+    and     edx, 0x1ff
+    shr     eax, 9
+    movzx   esi, byte ptr [rbp + rax]
+    vpmovzxbd ymm2, qword ptr [r15 + rdx * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vfmadd231ps ymm1, ymm2, ymmword ptr [r14 + 32]
+    vfmadd231ps ymm10, ymm1, ymm11
+
+    # l = 2 (dl_hi)
+    movzx   eax, word ptr [r12 + r10 * 2 + 6]
+    mov     edx, eax
+    and     edx, 0x1ff
+    shr     eax, 9
+    movzx   esi, byte ptr [rbp + rax]
+    vpmovzxbd ymm2, qword ptr [r15 + rdx * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vmulps  ymm1, ymm2, ymmword ptr [r14 + 64]
+
+    # l = 3 (dl_hi)
+    movzx   eax, word ptr [r12 + r10 * 2 + 8]
+    mov     edx, eax
+    and     edx, 0x1ff
+    shr     eax, 9
+    movzx   esi, byte ptr [rbp + rax]
+    vpmovzxbd ymm2, qword ptr [r15 + rdx * 8]
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vfmadd231ps ymm1, ymm2, ymmword ptr [r14 + 96]
+    vfmadd231ps ymm10, ymm1, ymm12
+
+    add     r14, 128
+    add     r10d, 4
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Lfiq2xs_ib32
+    add     r12, 74
+    dec     qword ptr [rsp]
+    jnz     .Lfiq2xs_blk
+
+    vextractf128 xmm1, ymm10, 1
+    vaddps  xmm0, xmm10, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- Fused AVX2/FMA IQ3_XXS (dt=18, 98 B / 256 elems) ----
+.Lfdot_iq3_xxs:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    mov     [rsp], rcx
+    vxorps  ymm10, ymm10, ymm10
+    vmovss  xmm7, dword ptr [rip + .Ldq_ext_half]
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
+    lea     r15, [rip + iq3xxs_grid]
+    lea     rbp, [rip + ksigns_iq2xs]
+.Lfiq3xxs_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    vmulss  xmm0, xmm0, xmm7        # d * 0.5
+    xor     r8d, r8d
+    lea     r13, [r12 + 2]
+.Lfiq3xxs_ib32:
+    mov     r11d, dword ptr [r12 + r8 * 4 + 66]
+    mov     eax, r11d
+    shr     eax, 28
+    vxorps  xmm6, xmm6, xmm6
+    vcvtsi2ss xmm6, xmm6, eax
+    vaddss  xmm6, xmm6, xmm7
+    vmulss  xmm6, xmm0, xmm6
+    vbroadcastss ymm11, xmm6
+    vxorps  ymm1, ymm1, ymm1
+    xor     r9d, r9d
+.Lfiq3xxs_l:
+    mov     eax, r11d
+    and     eax, 127
+    movzx   esi, byte ptr [rbp + rax]
+    movzx   eax, byte ptr [r13 + r9 * 2]
+    mov     ebx, dword ptr [r15 + rax * 4]
+    movzx   eax, byte ptr [r13 + r9 * 2 + 1]
+    mov     edx, dword ptr [r15 + rax * 4]
+    shl     rdx, 32
+    or      rdx, rbx
+    vmovq   xmm2, rdx
+    vpmovzxbd ymm2, xmm2
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vfmadd231ps ymm1, ymm2, ymmword ptr [r14]
+    add     r14, 32
+    shr     r11d, 7
+    inc     r9d
+    cmp     r9d, 4
+    jb      .Lfiq3xxs_l
+    vfmadd231ps ymm10, ymm1, ymm11
+    add     r13, 8
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Lfiq3xxs_ib32
+    add     r12, 98
+    dec     qword ptr [rsp]
+    jnz     .Lfiq3xxs_blk
+
+    vextractf128 xmm1, ymm10, 1
+    vaddps  xmm0, xmm10, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    mov     eax, 1
+    ret
+
+# ---- Fused AVX2/FMA IQ3_S (dt=21, 110 B / 256 elems) ----
+.Lfdot_iq3_s:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r14, rdi
+    shr     rcx, 8
+    mov     [rsp], rcx
+    vxorps  ymm10, ymm10, ymm10
+    vmovdqa ymm14, ymmword ptr [rip + dl_v_bitmask]
+    vmovdqa ymm15, ymmword ptr [rip + dl_v_signbit]
+    lea     r15, [rip + iq3s_grid]
+.Lfiq3s_blk:
+    movzx   eax, word ptr [r12]
+    call    fp16_to_fp32_bits
+    vmovd   xmm0, eax
+    xor     r8d, r8d
+    xor     r10d, r10d
+.Lfiq3s_ib32:
+    mov     edx, r8d
+    shr     edx, 1
+    movzx   eax, byte ptr [r12 + rdx + 106]
+    test    r8d, 1
+    jz      .Lfiq3s_slo
+    shr     eax, 4
+.Lfiq3s_slo:
+    and     eax, 0x0f
+    lea     eax, [eax + eax + 1]
+    vxorps  xmm6, xmm6, xmm6
+    vcvtsi2ss xmm6, xmm6, eax
+    vmulss  xmm6, xmm6, xmm0
+    vbroadcastss ymm11, xmm6
+    movzx   ebp, byte ptr [r12 + r8 + 66]
+    vxorps  ymm1, ymm1, ymm1
+    xor     r9d, r9d
+.Lfiq3s_l:
+    movzx   esi, byte ptr [r12 + r10 + 74]
+    mov     eax, ebp
+    mov     ecx, 8
+    sub     ecx, r9d
+    sub     ecx, r9d
+    shl     eax, cl
+    and     eax, 256
+    movzx   edx, byte ptr [r12 + r10 * 2 + 2]
+    or      eax, edx
+    mov     ebx, dword ptr [r15 + rax * 4]
+    mov     eax, ebp
+    dec     ecx
+    shl     eax, cl
+    and     eax, 256
+    movzx   edx, byte ptr [r12 + r10 * 2 + 3]
+    or      eax, edx
+    mov     edx, dword ptr [r15 + rax * 4]
+    shl     rdx, 32
+    or      rdx, rbx
+    vmovq   xmm2, rdx
+    vpmovzxbd ymm2, xmm2
+    vcvtdq2ps ymm2, ymm2
+    vmovd   xmm3, esi
+    vpbroadcastd ymm3, xmm3
+    vpand   ymm3, ymm3, ymm14
+    vpcmpeqd ymm3, ymm3, ymm14
+    vpand   ymm3, ymm3, ymm15
+    vxorps  ymm2, ymm2, ymm3
+    vfmadd231ps ymm1, ymm2, ymmword ptr [r14]
+    add     r14, 32
+    inc     r10d
+    inc     r9d
+    cmp     r9d, 4
+    jb      .Lfiq3s_l
+    vfmadd231ps ymm10, ymm1, ymm11
+    inc     r8d
+    cmp     r8d, 8
+    jb      .Lfiq3s_ib32
+    add     r12, 110
+    dec     qword ptr [rsp]
+    jnz     .Lfiq3s_blk
+
+    vextractf128 xmm1, ymm10, 1
+    vaddps  xmm0, xmm10, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
     add     rsp, 8
     pop     r15
     pop     r14
