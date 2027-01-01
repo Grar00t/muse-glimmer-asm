@@ -76,3 +76,13 @@ Caveat: one synthetic image, one question, greedy decoding. Absorption demonstra
 1. Tensor parity baseline: NOFA only.
 2. FA vs NOFA projected cos ~0.927 is expected precision sensitivity, not regression, provided L0-L30 rel stays <= ~7.8e-03 and front stages bit-identical.
 3. Regression signal would be: after_posemb/after_sp_perm mismatch, L0 rel >> 1e-3, or non-finite L49.
+
+## Appendix: Chat-Framed OCR/Counting Check & Cleanup State
+
+* **OBSERVED — Chat-framed OCR/counting logits (`FA` vs `NOFA`):** On the 21-token prompt `<|start|>user\nCount the shapes and read any text in this image.<|end|>\n<|start|>assistant\n` injecting `cb_fa/projected.bin` vs `cb_nofa/projected.bin` into `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf`:
+  * `logit_cos = 0.9996290`
+  * `maxabs_diff = 1.614`
+  * `top5_overlap = 4/5` (step-0 `argmax` flip: `FA` `##` `6.826` vs `NOFA` `Count` `7.353`)
+  * `KL(FA||NOFA) = 0.043409`, `KL(NOFA||FA) = 0.043704`, `TV = 0.116014`
+* **VERIFIED — Echo loop ruled out as framing artifact:** Both paths produced coherent, aligned descriptions (`vertical stripes gradient`, `top left red...`) once chat framing was applied, confirming the earlier unframed `NOFA` repetition loop was a prompt-template artifact rather than a vision-tower fault.
+* **VERIFIED — Cleanup & repo state:** Removed `/tmp/mg_logits`, `/tmp/mg_logits.cpp`, `/tmp/mg_logits_ocr.log`, and `/tmp/mg_logits_chat.log`. `Grar00t/muse-glimmer-asm` is clean at `## main...origin/main` (`e0ac1d60f7097230497bfcbcd1d5e347493dbc4c`).
